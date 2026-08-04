@@ -210,8 +210,15 @@ JOINT_AXIS_SIGN = {
     },
 }
 
-# URDF <limit velocity=.../> for every hand joint.
-MAX_JOINT_VELOCITY = 3.0
+# URDF <limit velocity=.../> for every hand joint.  The two models we have
+# disagree: the wristcam bundle
+# (openarm_wristcam_bundle/.../urdf/robot/v10_complete_mujoco.urdf) says
+# velocity="3", while the in-repo rsc/robot/openarm/openarm_rh56f1.urdf says
+# velocity="2" on all 24 hand joints.  We take the smaller one: a rate limit that
+# is too loose is a hardware risk, and being wrong in the safe direction only
+# costs a little tracking lag.  Raise it to 3.0 only once the driver's own limit
+# has been confirmed on the rig.
+MAX_JOINT_VELOCITY = 2.0
 
 # Fingertip frames of the model (left has an extra index force sensor link that
 # the right hand does not have -- do not assume link-name symmetry).
@@ -312,14 +319,37 @@ class JointMap:
                 f"joint {self.name!r}: {len(self.source)} sources but "
                 f"{len(self.weights)} weights"
             )
-        self.offset = float(self.offset)
-        self.direction = float(self.direction)
-        self.scale = float(self.scale)
+        for field_name in ("offset", "direction", "scale"):
+            value = float(getattr(self, field_name))
+            if not np.isfinite(value):
+                raise ValueError(f"joint {self.name!r}: {field_name} must be finite")
+            setattr(self, field_name, value)
+        if not all(np.isfinite(self.weights)):
+            raise ValueError(f"joint {self.name!r}: weights must be finite")
+
+        # YAML lower/upper may only ever *tighten* the URDF limits.  The tuning
+        # guide tells operators to edit `upper` (e.g. thumb_2 -> 0.16), so a typo
+        # here would otherwise put an out-of-range command on real hardware.
         limit_lower, limit_upper = JOINT_LIMITS[self.name]
-        self.lower = limit_lower if self.lower is None else float(self.lower)
-        self.upper = limit_upper if self.upper is None else float(self.upper)
-        if self.upper < self.lower:
+        requested_lower = limit_lower if self.lower is None else float(self.lower)
+        requested_upper = limit_upper if self.upper is None else float(self.upper)
+        if not np.isfinite(requested_lower) or not np.isfinite(requested_upper):
+            raise ValueError(f"joint {self.name!r}: lower/upper must be finite")
+        if requested_upper < requested_lower:
             raise ValueError(f"joint {self.name!r}: upper < lower")
+        self.lower = max(requested_lower, limit_lower)
+        self.upper = min(requested_upper, limit_upper)
+        if self.upper < self.lower:
+            raise ValueError(
+                f"joint {self.name!r}: [{requested_lower}, {requested_upper}] does "
+                f"not overlap the URDF limits [{limit_lower}, {limit_upper}]"
+            )
+        if requested_lower < limit_lower or requested_upper > limit_upper:
+            print(
+                f"[openarm_hand] joint {self.name!r}: clamped configured range "
+                f"[{requested_lower}, {requested_upper}] to the URDF limits "
+                f"[{limit_lower}, {limit_upper}]"
+            )
 
     def to_dict(self):
         return {
@@ -358,21 +388,38 @@ class HandMapConfig:
             raise ValueError(
                 f"rest_pose must have {len(ACTUATED_JOINTS)} values, got {rest.shape[0]}"
             )
+        if not np.all(np.isfinite(rest)):
+            # rest_pose is the last-resort fallback of the "never emit NaN"
+            # guarantee, so a NaN here would defeat the whole contract.
+            raise ValueError("rest_pose must be finite")
         self.rest_pose = tuple(float(value) for value in rest)
         missing = [name for name in ACTUATED_JOINTS if name not in self.joints]
         if missing:
             raise ValueError(f"config is missing joints: {', '.join(missing)}")
+        collapsed = [
+            name
+            for name in ACTUATED_JOINTS
+            if self.joints[name].upper - self.joint_limit_margin
+            < self.joints[name].lower
+        ]
+        if collapsed:
+            raise ValueError(
+                f"joint_limit_margin={self.joint_limit_margin} collapses the range "
+                f"of: {', '.join(collapsed)}"
+            )
 
     def clip_bounds(self, name):
-        """URDF limits shrunk by ``joint_limit_margin``."""
+        """Usable range: ``[lower, upper - joint_limit_margin]``.
+
+        The margin is applied to the **upper** bound only.  ``lower`` is 0 rad --
+        the fully-open rest position the hand mechanically sits at -- so holding
+        the command off it would pre-curl the hand at rest (the exact symptom the
+        tuning guide warns about) and would make every resting frame count as
+        "clipped".  The margin exists to keep the actuator off the hard *closing*
+        stop.
+        """
         joint = self.joints[name]
-        margin = self.joint_limit_margin
-        lower = joint.lower + margin
-        upper = joint.upper - margin
-        if upper < lower:
-            middle = 0.5 * (joint.lower + joint.upper)
-            return middle, middle
-        return lower, upper
+        return joint.lower, joint.upper - self.joint_limit_margin
 
     def rest_pose_array(self):
         rest = np.asarray(self.rest_pose, dtype=np.float64)
@@ -382,6 +429,14 @@ class HandMapConfig:
     def from_dict(cls, data):
         data = dict(data)
         joints_data = data.get("joints") or {}
+        unknown = [name for name in joints_data if name not in ACTUATED_JOINTS]
+        if unknown:
+            # A typo'd joint key used to be dropped in silence, leaving the
+            # operator wondering why their tuning had no effect.
+            raise ValueError(
+                f"unknown joint(s) in config: {', '.join(sorted(unknown))}; "
+                f"expected {ACTUATED_JOINTS}"
+            )
         joints = {}
         for name in ACTUATED_JOINTS:
             if name not in joints_data:
@@ -581,6 +636,14 @@ def gather_sources(values, joint, policy="hold"):
 
     Returns ``(inputs, weights, missing)``.  ``inputs``/``weights`` are empty
     when the joint cannot be evaluated.
+
+    Under the opt-in ``"renormalize"`` policy the surviving weights are rescaled
+    to sum to their original total.  Because the shipped weights already sum to
+    1, that *preserves* the joint's gain for a uniformly flexing finger (dropping
+    ``DIPStretch`` from ``(0.4, 0.4, 0.2)`` gives ``(0.5, 0.5)``, and a finger
+    bent evenly still maps to the same angle) instead of silently losing 20% of
+    the travel.  The default policy is ``"hold"``, which does not renormalise at
+    all -- it declines the tick.
     """
     inputs = []
     weights = []
@@ -597,10 +660,13 @@ def gather_sources(values, joint, policy="hold"):
     if not inputs:
         return (), (), tuple(missing)
     if missing:
-        total = float(np.sum(weights))
-        if abs(total) < 1e-12:
+        surviving = float(np.sum(weights))
+        if abs(surviving) < 1e-12:
             return (), (), tuple(missing)
-        weights = [weight / total for weight in weights]
+        # Rescale to the *original* total, not to 1, so a config whose weights
+        # deliberately do not sum to 1 keeps its gain too.
+        original = float(np.sum(joint.weights))
+        weights = [weight * original / surviving for weight in weights]
     return tuple(inputs), tuple(weights), tuple(missing)
 
 
@@ -618,7 +684,12 @@ def apply_affine(value, joint):
 
 
 def clip_to_limits(q6, config):
-    """Step 4: clip to the URDF limits shrunk by ``joint_limit_margin``."""
+    """Step 4: clip into ``config.clip_bounds``.
+
+    NaN-safe: Python ``min``/``max`` and ``np.clip`` both *propagate* NaN, which
+    would punch a hole straight through the "never emit NaN" guarantee, so
+    non-finite entries are replaced by the joint's lower bound first.
+    """
     values = np.asarray(q6, dtype=np.float64).reshape(-1).copy()
     if values.shape[0] != len(ACTUATED_JOINTS):
         raise ValueError(
@@ -626,17 +697,30 @@ def clip_to_limits(q6, config):
         )
     for index, name in enumerate(ACTUATED_JOINTS):
         lower, upper = config.clip_bounds(name)
-        values[index] = min(max(values[index], lower), upper)
+        value = values[index]
+        if not np.isfinite(value):
+            value = lower
+        values[index] = min(max(value, lower), upper)
     return values
 
 
 def limit_clip_mask(q6, config, tol=1e-9):
-    """Boolean mask of the joints sitting on a clip bound."""
+    """Which joints clipping would actually *move* -- i.e. genuine saturation.
+
+    Measured against the **raw** command, before clipping, and reported only when
+    the value lands outside the usable range by more than ``tol``.  Comparing
+    "sits on a bound" instead would flag the legitimate fully-open pose (0 rad on
+    the lower bound) on every resting frame and make the signal useless.
+    """
     values = np.asarray(q6, dtype=np.float64).reshape(-1)
     mask = np.zeros(values.shape[0], dtype=bool)
     for index, name in enumerate(ACTUATED_JOINTS):
         lower, upper = config.clip_bounds(name)
-        mask[index] = values[index] <= lower + tol or values[index] >= upper - tol
+        value = values[index]
+        if not np.isfinite(value):
+            mask[index] = True
+            continue
+        mask[index] = value < lower - tol or value > upper + tol
     return mask
 
 
@@ -741,11 +825,20 @@ def manus_to_rh56f1(
     normalized = _normalize_side(side)
     config = load_hand_config(normalized) if config is None else HandMapConfig.load(config)
 
-    fallback = (
-        config.rest_pose_array()
-        if previous is None
-        else clip_to_limits(previous, config)
-    )
+    # The fallback backs the "never emit NaN" guarantee, so a caller that hands
+    # us a poisoned `previous` must not be able to poison the output through it.
+    fallback = config.rest_pose_array()
+    if previous is not None:
+        candidate = np.asarray(previous, dtype=np.float64).reshape(-1)
+        if candidate.shape[0] == len(MODEL_JOINTS):
+            candidate = contract_rh56f1(candidate)
+        if candidate.shape[0] != len(ACTUATED_JOINTS):
+            raise ValueError(
+                f"previous must have {len(ACTUATED_JOINTS)} or "
+                f"{len(MODEL_JOINTS)} values, got {candidate.shape[0]}"
+            )
+        if np.all(np.isfinite(candidate)):
+            fallback = clip_to_limits(candidate, config)
     status = {
         "ok": True,
         "reason": None,
@@ -922,7 +1015,12 @@ def calibrate_hand_config(
             report[name] = entry
             continue
 
-        travel = joint.upper - joint.lower
+        # Target the *usable* range (clip_bounds), not the raw URDF range, so a
+        # fully-closed operator hand lands exactly on the clip bound instead of
+        # overshooting it -- otherwise the last slice of operator travel is dead
+        # and every closed frame reports as saturated.
+        bound_lower, bound_upper = config.clip_bounds(name)
+        travel = bound_upper - bound_lower
         direction = 1.0 if span > 0.0 else -1.0
         scale = travel / abs(span)
         joints[name] = JointMap(

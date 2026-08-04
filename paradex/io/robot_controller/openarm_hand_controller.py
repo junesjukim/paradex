@@ -43,6 +43,7 @@ import numpy as np
 from paradex.retargetor.openarm_hand import (
     ACTUATED_JOINTS,
     COMMAND_ORDER,
+    JOINT_LIMITS,
     LEGACY_XSENS_ORDER,  # re-exported: the legacy input ordering, see the docstring
     MAX_JOINT_VELOCITY,
     MODEL_JOINTS,
@@ -240,6 +241,13 @@ class OpenArmHandController:
         if sorted(self.output_order) != sorted(ACTUATED_JOINTS):
             raise ValueError(f"output_order must be a permutation of {ACTUATED_JOINTS}")
         self.max_joint_velocity = float(max_joint_velocity)
+        if not np.isfinite(self.max_joint_velocity) or self.max_joint_velocity <= 0.0:
+            # A negative value inverts np.clip's bounds (a_min > a_max), which
+            # makes every joint step *away* from its target and straight out of
+            # range.  Reject it rather than trusting the clamp.
+            raise ValueError(
+                f"max_joint_velocity must be positive and finite, got {max_joint_velocity}"
+            )
 
         self.backend = FakeRosBackend() if backend is None else backend
         self.node_name = str(node_name)
@@ -252,6 +260,7 @@ class OpenArmHandController:
         self.save_path = None
         self.data = None
         self.velocity_clamp_count = 0
+        self.limit_clamp_count = 0
 
         self.command_topics = {
             side: self.command_topic_template.format(side=side)
@@ -278,7 +287,13 @@ class OpenArmHandController:
             for side in self.hand_sides
         }
         self.latest = {
-            side: {"qpos": None, "position": None, "time": None}
+            side: {
+                "qpos": None,
+                "position": None,
+                "time": None,
+                "command_time": None,
+                "state_time": None,
+            }
             for side in self.hand_sides
         }
         self._warned_missing = {side: False for side in self.hand_sides}
@@ -302,6 +317,10 @@ class OpenArmHandController:
     def connect(self):
         if self.started:
             return
+        # end() sets exit_event; without clearing it here a reconnect would come
+        # back with a publish thread that returns on its first iteration.
+        self.exit_event.clear()
+        self.error_event.clear()
         self.backend.start(self.node_name)
         for side in self.hand_sides:
             self.publishers[side] = self.backend.create_command_publisher(
@@ -346,6 +365,7 @@ class OpenArmHandController:
         now = time.time()
         with self.lock:
             self.latest[side]["qpos"] = qpos
+            self.latest[side]["state_time"] = now
             self.latest[side]["time"] = now
             if self.save_event.is_set() and self.data is not None:
                 self.data[f"{side}_qpos"].append(qpos.copy())
@@ -395,6 +415,20 @@ class OpenArmHandController:
                 }
             elif array.ndim != 1:
                 raise ValueError(f"action must be 1-D or 2-D, got {array.ndim}-D")
+            elif (
+                len(self.hand_sides) == 2
+                and array.shape[0] == len(MODEL_JOINTS)
+            ):
+                # Genuinely ambiguous on a two-hand controller: 12 values could be
+                # one hand's model pose (to broadcast) or left6 ++ right6.  The
+                # natural bimanual call np.concatenate([left6, right6]) hits this,
+                # and guessing wrong silently drives both hands from a scrambled
+                # mixture of the two commands.
+                raise ValueError(
+                    f"a flat {len(MODEL_JOINTS)}-vector is ambiguous for "
+                    f"hand_side='both': pass a (2, 6) array (one row per hand, "
+                    f"order {self.hand_sides}), or use side= to target one hand"
+                )
             else:
                 command = self._normalize_action(array)
                 targets = {name: command.copy() for name in self.hand_sides}
@@ -404,17 +438,36 @@ class OpenArmHandController:
                 self.setpoint[name] = command
 
     def _rate_limit(self, previous, target, dt):
-        """Clamp to the URDF ``velocity=3`` rad/s limit; count the clamps."""
-        if dt <= 0.0 or not np.isfinite(self.max_joint_velocity):
-            return target.copy(), 0
+        """Clamp the per-tick step to ``max_joint_velocity``; count the clamps."""
+        if dt <= 0.0:
+            return previous.copy(), 0
         max_step = self.max_joint_velocity * dt
         delta = target - previous
         clamped = np.clip(delta, -max_step, max_step)
         count = int(np.count_nonzero(np.abs(delta) > max_step + 1e-12))
         return previous + clamped, count
 
+    def _clamp_to_joint_limits(self, command):
+        """Last line of defence before the driver.
+
+        The retargetor clips, but ``move()`` is public and anything reaching this
+        point goes straight out on the wire, so never publish out-of-range.
+        """
+        out = command.copy()
+        hits = 0
+        for index, name in enumerate(COMMAND_ORDER):
+            lower, upper = JOINT_LIMITS[name]
+            value = out[index]
+            if not np.isfinite(value):
+                value = lower
+                hits += 1
+            elif value < lower or value > upper:
+                hits += 1
+            out[index] = min(max(value, lower), upper)
+        return out, hits
+
     def publish_once(self, dt=None):
-        """One rate-limited publish tick.  Exposed so tests can drive it."""
+        """One rate-limited, limit-clamped publish tick.  Tests drive it directly."""
         step = 1.0 / self.rate_hz if dt is None else float(dt)
         with self.lock:
             targets = {side: self.setpoint[side].copy() for side in self.hand_sides}
@@ -423,6 +476,7 @@ class OpenArmHandController:
             }
         for side in self.hand_sides:
             command, clamps = self._rate_limit(previous[side], targets[side], step)
+            command, limit_hits = self._clamp_to_joint_limits(command)
             values = command_from_q6(
                 command, input_order=COMMAND_ORDER, output_order=self.output_order
             )
@@ -434,9 +488,12 @@ class OpenArmHandController:
             with self.lock:
                 self.published_command[side] = command
                 self.velocity_clamp_count += clamps
+                self.limit_clamp_count += limit_hits
                 self.latest[side]["position"] = command.copy()
-                if self.latest[side]["time"] is None:
-                    self.latest[side]["time"] = now
+                self.latest[side]["command_time"] = now
+                # Unconditionally: a watchdog reading `time` must see the device
+                # is alive even when joint_states never arrives.
+                self.latest[side]["time"] = now
                 if self.save_event.is_set() and self.data is not None:
                     self.data[f"{side}_command"].append(command.copy())
                     self.data[f"{side}_command_time"].append(now)
@@ -520,6 +577,10 @@ class OpenArmHandController:
                 "qpos": None if qpos is None else qpos.copy(),
                 "position": None if position is None else position.copy(),
                 "time": time.time() if last_time is None else last_time,
+                # Split out so a staleness check can tell "we are still
+                # commanding" from "the hand is still reporting back".
+                "command_time": self.latest[target]["command_time"],
+                "state_time": self.latest[target]["state_time"],
             }
 
     def is_error(self):

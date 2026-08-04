@@ -25,7 +25,6 @@ from paradex.retargetor.openarm_hand import (  # noqa: E402
     MODEL_JOINTS,
     default_config,
     expand_rh56f1,
-    limit_clip_mask,
     manus_to_rh56f1,
     model_joint_names,
 )
@@ -117,11 +116,23 @@ def resolve_urdf(explicit=None):
     )
 
 
+def _body_id(mujoco, model, name):
+    """mj_name2id returns -1 for a miss, and -1 silently indexes the last body.
+
+    That would frame the camera on a plausible-looking but wrong part of the
+    robot, so a miss has to be loud.
+    """
+    body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+    if body_id < 0:
+        raise ValueError(f"body {name!r} is not in the model")
+    return body_id
+
+
 def _hand_camera(mujoco, model, data, side, distance, azimuth, elevation):
     camera = mujoco.MjvCamera()
     camera.type = mujoco.mjtCamera.mjCAMERA_FREE
-    base = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"{side}_hand_base_link")
-    tip = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"{side}_hand_middle_tip")
+    base = _body_id(mujoco, model, f"{side}_hand_base_link")
+    tip = _body_id(mujoco, model, f"{side}_hand_middle_tip")
     center = 0.5 * (data.xpos[base] + data.xpos[tip])
     camera.lookat[:] = center
     camera.distance = distance
@@ -172,9 +183,10 @@ def main():
             previous[side] = command
             q6[side][index] = command
             q12[side][index] = expand_rh56f1(command)
-            clip_count[side] += int(np.count_nonzero(
-                limit_clip_mask(command, configs[side])
-            ))
+            # status["clipped"] is measured on the raw pre-clip value.  Running
+            # limit_clip_mask() on the returned command instead would measure
+            # the output of the clip, which can never report anything else.
+            clip_count[side] += len(status["clipped"])
 
     if args.stats:
         print_stats(q6, q12, clip_count, degraded, len(sequence))
