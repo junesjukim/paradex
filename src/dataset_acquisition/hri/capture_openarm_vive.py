@@ -510,83 +510,6 @@ class SyntheticViveManusStream:
         return False
 
 
-def install_sim_openarm_retarget_frames():
-    """Register placeholder OpenArm retarget frames when the real ones are absent.
-
-    SIMULATION ONLY. The authoritative ``DEVICE2WRIST['openarm_vive_*']`` /
-    ``DEVICE2GLOBAL['openarm']`` entries and the ``Retargetor`` arm-name
-    whitelist belong to the coordinate/retargeting unit. This function never
-    overwrites an existing entry, so it becomes a no-op the moment that unit
-    lands, and it is only ever called from the ``--sim`` path.
-
-    Returns the list of names it had to invent (empty once the real unit lands).
-    """
-    from paradex.retargetor import unimanual
-    from paradex.transforms import coordinate
-
-    installed = []
-    # {side}_hand_base_link sits at rpy (0, 0, +-pi/2) inside openarm_{side}_link7.
-    half_pi_z = {
-        "Left": np.array(
-            [[0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0],
-             [0.0, 0.0, 1.0, 0.0555], [0.0, 0.0, 0.0, 1.0]]
-        ),
-        "Right": np.array(
-            [[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0],
-             [0.0, 0.0, 1.0, 0.0555], [0.0, 0.0, 0.0, 1.0]]
-        ),
-    }
-    for side, matrix in half_pi_z.items():
-        for key in (f"openarm_vive_{side}", f"openarm_{side}"):
-            if key not in coordinate.DEVICE2WRIST:
-                coordinate.DEVICE2WRIST[key] = matrix
-                installed.append(f"DEVICE2WRIST[{key!r}]")
-    if "openarm" not in coordinate.DEVICE2GLOBAL:
-        coordinate.DEVICE2GLOBAL["openarm"] = np.eye(4)
-        installed.append("DEVICE2GLOBAL['openarm']")
-
-    if not getattr(unimanual.Retargetor.__init__, "_sim_openarm_patch", False):
-        try:
-            unimanual.Retargetor(arm_name="openarm", hand_side="Right")
-        except ValueError:
-            _widen_retargetor_arm_whitelist(unimanual)
-            installed.append("Retargetor(arm_name='openarm')")
-    return installed
-
-
-def _widen_retargetor_arm_whitelist(unimanual):
-    """Let ``Retargetor`` accept ``arm_name='openarm'`` — simulation only.
-
-    Builds the retargetor under a whitelisted arm name so the hand-retargetor
-    resolution runs untouched, then overwrites the three arm-derived attributes
-    with the placeholder OpenArm frames installed above. Everything else about
-    the retargetor — the unclamped body-frame rotation delta, the 1:1
-    translation delta and the re-anchoring clutch — is left exactly as is.
-    """
-    from paradex.transforms.coordinate import DEVICE2GLOBAL, DEVICE2WRIST
-
-    original_init = unimanual.Retargetor.__init__
-
-    def patched_init(self, arm_name=None, *args, **kwargs):
-        if arm_name != "openarm":
-            original_init(self, arm_name, *args, **kwargs)
-            return
-        original_init(self, "xarm", *args, **kwargs)
-        self.arm_name = "openarm"
-        prefix = "openarm_vive" if self.teleop_name == "vive" else "openarm"
-        if self.hand_side == "Bimanual":
-            self.device2wrist = {
-                "Left": DEVICE2WRIST[f"{prefix}_Left"].copy(),
-                "Right": DEVICE2WRIST[f"{prefix}_Right"].copy(),
-            }
-        else:
-            self.device2wrist = DEVICE2WRIST[f"{prefix}_{self.hand_side}"].copy()
-        self.device2global = DEVICE2GLOBAL["openarm"].copy()
-
-    patched_init._sim_openarm_patch = True
-    unimanual.Retargetor.__init__ = patched_init
-
-
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
@@ -684,12 +607,6 @@ def resolve_plan(args):
 
 def build_sim_controllers(args, plan):
     """Build the MuJoCo sim and the controller bundle CaptureSession will use."""
-    warnings = install_sim_openarm_retarget_frames()
-    if warnings:
-        print(
-            "[--sim] Using placeholder OpenArm retarget frames owned by the "
-            "coordinate/retargeting unit: " + ", ".join(warnings)
-        )
     sim = OpenArmMujocoSim(urdf_path=args.sim_urdf)
     stream = SyntheticViveManusStream(hand_side=plan['hand_side'])
     controllers = {'teleop_device': stream}

@@ -35,18 +35,92 @@ aruco_dict = {
     "7X7_1000": aruco.getPredefinedDictionary(aruco.DICT_7X7_1000),
 }
 
-boardinfo_dict = json.load(open(os.path.join(config_dir, "charuco_info.json"), "r"))
+# ------------------------
+# Charuco board info (lazy)
+# ------------------------
+# charuco_info.json is a per-site calibration asset and is absent on sites that
+# do not run charuco calibration (e.g. paraoffice, which only does OpenArm
+# teleop). Loading it at import time made `import paradex.image.aruco` — and
+# therefore every module that transitively imports it — fail with
+# FileNotFoundError on those sites. Load on first use instead, so the error
+# surfaces only in code that actually needs a board.
+
+
+class _LazyBoardMapping(dict):
+    """A dict that populates itself from charuco_info.json on first access."""
+
+    def __init__(self, populate):
+        super().__init__()
+        self._populate = populate
+        self._loaded = False
+
+    def _ensure(self):
+        if not self._loaded:
+            self._loaded = True  # set first: a failed load must not re-enter
+            self._populate(self)
+        return self
+
+    def __getitem__(self, key):
+        self._ensure()
+        return super().__getitem__(key)
+
+    def __contains__(self, key):
+        self._ensure()
+        return super().__contains__(key)
+
+    def __iter__(self):
+        self._ensure()
+        return super().__iter__()
+
+    def __len__(self):
+        self._ensure()
+        return super().__len__()
+
+    def get(self, key, default=None):
+        self._ensure()
+        return super().get(key, default)
+
+    def keys(self):
+        self._ensure()
+        return super().keys()
+
+    def values(self):
+        self._ensure()
+        return super().values()
+
+    def items(self):
+        self._ensure()
+        return super().items()
+
+
+def _load_boardinfo(target):
+    path = os.path.join(config_dir, "charuco_info.json")
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"charuco_info.json not found at {path}. This site has no charuco "
+            f"board configuration; charuco detection is unavailable here."
+        )
+    with open(path, "r") as f:
+        target.update(json.load(f))
+
+
+def _build_boards(target):
+    for name, boardinfo in boardinfo_dict.items():
+        target[name] = aruco.CharucoBoard(
+            (boardinfo["numX"], boardinfo["numY"]),
+            boardinfo["checkerLength"],
+            boardinfo["markerLength"],
+            aruco_dict[boardinfo["dict_type"]],
+            np.array(boardinfo["markerIDs"]),
+        )
+
+
+boardinfo_dict = _LazyBoardMapping(_load_boardinfo)
 
 
 _aruco_detector_cache = {}
 _charuco_detector_cache = {}
-_charuco_board_cache = {name:aruco.CharucoBoard(
-                (boardinfo["numX"], boardinfo["numY"]),
-                boardinfo["checkerLength"],
-                boardinfo["markerLength"],
-                aruco_dict[boardinfo["dict_type"]],
-                np.array(boardinfo["markerIDs"])
-            ) for name, boardinfo in boardinfo_dict.items()}
+_charuco_board_cache = _LazyBoardMapping(_build_boards)
 
 
 def get_aruco_detector(dict_type: str):

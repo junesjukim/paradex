@@ -940,11 +940,12 @@ class AlignmentTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# missing units 10 / 11
+# backend availability and the per-role adapters over units 10 / 11
 # ---------------------------------------------------------------------------
 
 class BackendAvailabilityTests(unittest.TestCase):
-    def test_missing_zed_backend_gives_an_actionable_error_not_an_importerror(self):
+    def test_missing_zed_sdk_gives_an_actionable_error_not_an_importerror(self):
+        """pyzed lives only in the 'zed' env, so this env must say so clearly."""
         rig = TeleopCameraRig(tiny_config(roles=("a",)))
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(TeleopRigError) as ctx:
@@ -956,7 +957,8 @@ class BackendAvailabilityTests(unittest.TestCase):
         self.assertIn("pyzed", message)
         self.assertIn("simulated=True", message)
 
-    def test_missing_d405_backend_gives_an_actionable_error(self):
+    def test_a_d405_role_that_is_not_a_wrist_is_rejected_by_name(self):
+        """The recorder only has left/right; a stray role must say which are valid."""
         config = tiny_config(roles=("w",), host="nuc")
         config["cameras"]["w"]["param"]["serial"] = "123456"
         rig = TeleopCameraRig(config)
@@ -966,9 +968,80 @@ class BackendAvailabilityTests(unittest.TestCase):
             rig.end()
         message = str(ctx.exception)
         self.assertNotIn("Traceback", message)
-        self.assertIn("realsense_d405", message)
-        self.assertIn("NUC", message)
-        self.assertIn("simulated=True", message)
+        self.assertIn("'left', 'right'", message)
+
+
+class RoleAdapterTests(unittest.TestCase):
+    """The rig is per-role; both recorders are multi-camera. Cover the seam."""
+
+    def test_rig_roles_map_onto_the_d405_recorder_roles(self):
+        from paradex.io.camera_system.teleop_rig import d405_recorder_role
+
+        self.assertEqual(d405_recorder_role("wrist_left"), "left")
+        self.assertEqual(d405_recorder_role("wrist_right"), "right")
+        self.assertEqual(d405_recorder_role("right"), "right")
+        with self.assertRaises(TeleopRigError):
+            d405_recorder_role("scene_left")
+
+    def test_pixel_sizes_map_onto_zed_sdk_resolution_names(self):
+        from paradex.io.camera_system.teleop_rig import zed_resolution_name
+
+        self.assertEqual(zed_resolution_name((1280, 720)), "HD720")
+        self.assertEqual(zed_resolution_name([1920, 1080]), "HD1080")
+        with self.assertRaises(TeleopRigError) as ctx:
+            zed_resolution_name((64, 48))
+        self.assertIn("HD720=1280x720", str(ctx.exception))
+
+    def test_every_configured_camera_resolves_through_the_adapters(self):
+        """The shipped rig config must not contain a role/resolution the
+        adapters reject — that would only surface at record time."""
+        from paradex.io.camera_system.teleop_rig import (
+            d405_recorder_role, zed_resolution_name,
+        )
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(repo_root, "system", "paraoffice", "camera_rig.json")
+        with open(path) as handle:
+            cameras = json.load(handle)["cameras"]
+
+        for role, entry in cameras.items():
+            param = entry["param"]
+            if param["type"] == "zed":
+                zed_resolution_name(param["resolution"])
+            else:
+                d405_recorder_role(param.get("role", role))
+
+    def test_frame_id_counts_frames_seen_not_the_sdk_frame_number(self):
+        """A D405 whose SDK numbering starts at 900 must still clear a
+        ``frame_id >= 2`` readiness barrier, and a repeated number must not
+        advance the count — that repeat is exactly what a stall looks like."""
+        from paradex.io.camera_system.teleop_rig import _RoleBackendAdapter
+
+        class FakeRecorder:
+            def __init__(self):
+                self.numbers = [900, 901, 901, 902]
+                self.index = -1
+
+            def get_data(self):
+                self.index = min(self.index + 1, len(self.numbers) - 1)
+                return {"left": {"frame_number": self.numbers[self.index],
+                                 "color": "IMG"}}
+
+            def start(self, path):
+                pass
+
+            def is_error(self):
+                return False
+
+        adapter = _RoleBackendAdapter(
+            FakeRecorder(), "left",
+            marker_fields=("frame_number",), image_fields=("color",),
+        )
+        adapter.start("/tmp/unused")
+        seen = [adapter.get_data()["frame_id"] for _ in range(4)]
+        self.assertEqual(seen, [1, 2, 2, 3])
+        self.assertEqual(adapter.get_data(include_image=True)["image"], "IMG")
+        self.assertNotIn("image", adapter.get_data(include_image=False))
 
     def test_a_backend_import_failure_is_a_teleoprigerror_subclass(self):
         self.assertTrue(issubclass(RigBackendUnavailable, TeleopRigError))

@@ -720,17 +720,227 @@ def _resolve_d405_backend():
         from paradex.io.camera_system import realsense_d405
     except Exception as exc:
         raise RigBackendUnavailable("{}\n  underlying error: {}".format(_D405_HINT, exc)) from exc
-    for attr in ("RealsenseD405Controller", "RealSenseD405Controller", "realsense_d405"):
+    for attr in ("RealsenseD405Recorder", "RealsenseD405Controller",
+                 "RealSenseD405Controller"):
         factory = getattr(realsense_d405, attr, None)
         if factory is not None:
             return factory
     raise RigBackendUnavailable(
         "{}\n  underlying error: paradex.io.camera_system.realsense_d405 exposes no "
-        "RealsenseD405Controller".format(_D405_HINT)
+        "RealsenseD405Recorder".format(_D405_HINT)
     )
 
 
 BACKEND_RESOLVERS = {"zed": _resolve_zed_backend, "d405": _resolve_d405_backend}
+
+
+# ---------------------------------------------------------------------------
+# per-role adapters over the multi-camera recorders
+# ---------------------------------------------------------------------------
+#
+# The rig models one backend per role; both real recorders are multi-camera and
+# key ``get_data()`` by camera name. They also disagree on what the frame
+# counter is called -- ZED reports ``frame_index``, the D405 reports the SDK's
+# ``frame_number`` -- while the rig's readiness barrier and watchdog want a
+# monotone ``frame_id`` count of frames seen since ``start()``. The adapters
+# below own exactly that translation, so neither recorder has to know the rig
+# exists and the rig does not have to special-case either recorder.
+
+#: ZED init parameters are named resolutions, not (w, h) pairs.
+_ZED_RESOLUTION_NAMES = {
+    (2208, 1242): "HD2K",
+    (1920, 1080): "HD1080",
+    (1280, 720): "HD720",
+    (672, 376): "VGA",
+    (1920, 1200): "HD1200",
+    (960, 600): "SVGA",
+}
+
+
+def zed_resolution_name(resolution):
+    """Map a (width, height) pair onto the ZED SDK's resolution name."""
+    key = (int(resolution[0]), int(resolution[1]))
+    try:
+        return _ZED_RESOLUTION_NAMES[key]
+    except KeyError:
+        raise TeleopRigError(
+            "{}x{} is not a ZED SDK resolution. Use one of: {}".format(
+                key[0], key[1],
+                ", ".join(
+                    "{}={}x{}".format(name, w, h)
+                    for (w, h), name in sorted(_ZED_RESOLUTION_NAMES.items())
+                ),
+            )
+        )
+
+
+class _RoleBackendAdapter(object):
+    """Expose one camera of a multi-camera recorder under the rig's contract.
+
+    Presents ``start``/``stop``/``end``/``is_error``/``get_data`` and normalizes
+    ``get_data()`` to the flat ``{"frame_id": int, "image": ndarray, ...}`` shape
+    the rig consumes. ``frame_id`` is counted here rather than forwarded: the
+    underlying counters are an SDK frame *number* (D405, need not start at zero)
+    and a frame *index* (ZED, ``-1`` until the first frame), neither of which is
+    "frames delivered since start" -- which is what the readiness barrier
+    (``frame_id >= min_ready_frames``) and the stall watchdog actually test.
+    """
+
+    def __init__(self, controller, key, marker_fields, image_fields):
+        self._controller = controller
+        self._key = key
+        self._marker_fields = tuple(marker_fields)
+        self._image_fields = tuple(image_fields)
+        self._lock = threading.Lock()
+        self._count = 0
+        self._marker = None
+
+    def start(self, save_path):
+        with self._lock:
+            self._count = 0
+            self._marker = None
+        return self._controller.start(save_path)
+
+    def stop(self):
+        return self._controller.stop()
+
+    def end(self):
+        return self._controller.end()
+
+    def is_error(self):
+        return bool(self._controller.is_error())
+
+    def get_data(self, include_image=True):
+        raw = self._controller.get_data() or {}
+        entry = dict(raw.get(self._key) or {})
+
+        marker = None
+        for field in self._marker_fields:
+            value = entry.get(field)
+            if value is not None:
+                marker = value
+                break
+        with self._lock:
+            # A repeated marker means the camera has not advanced -- that is
+            # exactly the stall the watchdog is looking for, so do not count it.
+            if marker is not None and marker != self._marker:
+                self._marker = marker
+                self._count += 1
+            entry["frame_id"] = self._count
+
+        image = None
+        for field in self._image_fields:
+            if entry.get(field) is not None:
+                image = entry[field]
+                break
+        if include_image and image is not None:
+            entry["image"] = image
+        else:
+            entry.pop("image", None)
+        return entry
+
+    def __getattr__(self, name):
+        # snapshot(), stats(), validate(), ... stay reachable on the recorder.
+        return getattr(self._controller, name)
+
+
+def build_zed_role_backend(spec, host, **options):
+    """One ZED camera, wrapped so the rig sees a single-role backend."""
+    from paradex.io.camera_system import zed_controller
+
+    # Probe the SDK before validating anything else: "pyzed is not installed"
+    # is a more fundamental (and more actionable) failure than a bad resolution,
+    # so it must not be masked by a config complaint.
+    zed_controller.zed_device_list()
+
+    config = zed_controller.ZedCameraConfig(
+        serial=spec.serial,
+        name=spec.role,
+        resolution=zed_resolution_name(spec.resolution),
+        fps=int(spec.fps),
+        depth=bool(spec.depth),
+        save_depth=bool(spec.depth),
+        **options
+    )
+    controller = zed_controller.ZedController(configs=[config])
+    return _RoleBackendAdapter(
+        controller, spec.role,
+        marker_fields=("frame_index", "total_frames"),
+        image_fields=("image",),
+    )
+
+
+#: Rig roles are scene-relative ("wrist_left"); the D405 recorder names its two
+#: wrist cameras "left"/"right". Translate rather than loosening the recorder,
+#: whose role whitelist is what stops a serial being assigned to a third camera
+#: that does not exist.
+_D405_ROLE_ALIASES = {
+    "wrist_left": "left",
+    "wrist_right": "right",
+    "left": "left",
+    "right": "right",
+}
+
+
+def d405_recorder_role(role):
+    """Map a rig role onto the D405 recorder's ``left``/``right`` role."""
+    key = str(role).strip().lower()
+    try:
+        return _D405_ROLE_ALIASES[key]
+    except KeyError:
+        raise TeleopRigError(
+            "camera {!r} is typed 'd405' but is not a wrist camera. The D405 "
+            "recorder only knows {}; rename the role or retype the camera.".format(
+                role, sorted(set(_D405_ROLE_ALIASES.values()))
+            )
+        )
+
+
+def build_d405_role_backend(spec, host, **options):
+    """One D405 wrist camera, wrapped so the rig sees a single-role backend."""
+    from paradex.io.camera_system import realsense_d405
+
+    recorder_role = d405_recorder_role(spec.role)
+    controller = realsense_d405.RealsenseD405Recorder(
+        serials={recorder_role: spec.serial},
+        color_size=tuple(int(v) for v in spec.resolution),
+        fps=int(spec.fps),
+        # The rig already hands each backend its own per-role directory, so the
+        # recorder must not nest another "wrist_<role>" level inside it.
+        dir_template="",
+        **options
+    )
+    return _RoleBackendAdapter(
+        controller, recorder_role,
+        marker_fields=("frame_number", "sdk_timestamp_ms"),
+        image_fields=("color", "image"),
+    )
+
+
+BACKEND_BUILDERS = {"zed": build_zed_role_backend, "d405": build_d405_role_backend}
+
+
+def _SDK_UNAVAILABLE_ERRORS():
+    """Recorder exceptions that mean "the SDK bindings are not here".
+
+    Resolved lazily and defensively: either recorder module may be absent on a
+    given checkout, and a missing module must not turn this except-clause into
+    an ImportError of its own.
+    """
+    errors = []
+    try:
+        from paradex.io.camera_system.zed_controller import ZedSdkUnavailable
+
+        errors.append(ZedSdkUnavailable)
+    except Exception:
+        pass
+    try:
+        from paradex.io.camera_system.realsense_d405 import WristcamSDKUnavailableError
+
+        errors.append(WristcamSDKUnavailableError)
+    except Exception:
+        pass
+    return tuple(errors) or (RigBackendUnavailable,)
 
 
 # ---------------------------------------------------------------------------
@@ -1229,16 +1439,20 @@ class TeleopCameraRig:
                 "camera {} still has the placeholder serial {!r}. Fill in the real serial in "
                 "{} before recording.".format(spec.role, spec.serial, self.config.source)
             )
-        factory = BACKEND_RESOLVERS[spec.type]()
-        return factory(
-            serial=spec.serial,
-            role=spec.role,
-            resolution=tuple(spec.resolution),
-            fps=spec.fps,
-            depth=spec.depth,
-            host=host.to_dict(),
-            **spec.options
-        )
+        # Fail with the actionable RigBackendUnavailable hint before the builder
+        # touches the recorder module, so a missing module never surfaces as a
+        # bare ImportError from inside the builder.
+        BACKEND_RESOLVERS[spec.type]()
+        try:
+            return BACKEND_BUILDERS[spec.type](spec, host, **spec.options)
+        except _SDK_UNAVAILABLE_ERRORS() as exc:
+            # The module imported but its SDK bindings are absent (pyzed lives
+            # only in the 'zed' env; pyrealsense2 only on the NUC). Same
+            # operator-facing situation as a missing module, so same hint.
+            hint = _ZED_HINT if spec.type == "zed" else _D405_HINT
+            raise RigBackendUnavailable(
+                "{}\n  underlying error: {}: {}".format(hint, type(exc).__name__, exc)
+            ) from exc
 
     def start(self, save_path, mode="video", fps=None):
         """Arm every camera in parallel and hold until they are all producing.

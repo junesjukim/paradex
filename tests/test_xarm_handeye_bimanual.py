@@ -15,7 +15,27 @@ def load_script(name, relative_path):
     return module
 
 
+def require_xarm_network_entry(monkeypatch):
+    """Guarantee an ``xarm`` entry regardless of which site is symlinked.
+
+    ``system/current`` may point at a site that has no xArm at all — paraoffice
+    is OpenArm-only — and this test is about capture *ordering*, not about which
+    robots a particular lab owns. Supply the entry the script reads so the test
+    means the same thing on every site.
+    """
+    from paradex.utils import system as system_module
+
+    if "xarm" in system_module.network_info:
+        return
+    # network_info is a read-only lazy Mapping, so swap the whole binding for a
+    # plain dict rather than trying to insert into it.
+    patched = dict(system_module.network_info)
+    patched["xarm"] = {"name": "xarm", "param": {"ip": "192.168.1.195"}}
+    monkeypatch.setattr(system_module, "network_info", patched)
+
+
 def test_capture_bimanual_uses_right_then_left(monkeypatch, tmp_path):
+    require_xarm_network_entry(monkeypatch)
     capture = load_script(
         "xarm_handeye_capture_test",
         "src/calibration/handeye/xarm/capture.py",

@@ -236,11 +236,22 @@ def make_loop_session(states, events, retargetor=None, teleop_name="vive"):
 
 @pytest.fixture
 def openarm_frames(monkeypatch):
-    """Install the placeholder OpenArm retarget frames the sim path uses."""
+    """Assert the real OpenArm retarget frames are registered.
+
+    This used to install placeholders because the coordinate/retargeting unit
+    had not landed. It has: ``DEVICE2WRIST['openarm_*']`` and
+    ``DEVICE2GLOBAL['openarm']`` are now authoritative, so the fixture only
+    guards the precondition and hands back the module. Copies of the two dicts
+    are installed so a test that mutates them cannot leak into its siblings.
+    """
     import capture_openarm_vive
 
-    from paradex.retargetor import unimanual
     from paradex.transforms import coordinate
+
+    for key in ("openarm_vive_Left", "openarm_vive_Right",
+                "openarm_Left", "openarm_Right"):
+        assert key in coordinate.DEVICE2WRIST, f"DEVICE2WRIST[{key!r}] is missing"
+    assert "openarm" in coordinate.DEVICE2GLOBAL
 
     monkeypatch.setattr(
         coordinate, "DEVICE2WRIST", dict(coordinate.DEVICE2WRIST), raising=True
@@ -248,10 +259,6 @@ def openarm_frames(monkeypatch):
     monkeypatch.setattr(
         coordinate, "DEVICE2GLOBAL", dict(coordinate.DEVICE2GLOBAL), raising=True
     )
-    monkeypatch.setattr(
-        unimanual.Retargetor, "__init__", unimanual.Retargetor.__init__, raising=True
-    )
-    capture_openarm_vive.install_sim_openarm_retarget_frames()
     return capture_openarm_vive
 
 
@@ -284,43 +291,41 @@ def test_arm_family_collapses_openarm_variants():
     assert capture_module._arm_family(None) is None
 
 
-def test_missing_openarm_retarget_frames_raise_actionable_error(monkeypatch):
-    """Without the coordinate unit, construction must name it — not AttributeError."""
-    monkeypatch.setattr(capture_module, "get_arm", lambda *_a, **_k: FakeArm())
-    monkeypatch.setattr(
-        vive_receiver_module, "ViveManusROSReceiver", lambda **_k: object()
-    )
+def test_openarm_retarget_frames_are_registered_and_right_handed(openarm_frames):
+    """The real frames replaced the sim placeholders — and none of them mirrors.
 
-    with pytest.raises(RuntimeError) as excinfo:
-        capture_module.CaptureSession(
-            camera=False,
-            arm="openarm_v10",
-            hand=None,
-            teleop="vive",
-            hand_side="bimanual",
-        )
+    OpenArm's left ``hand_base_link`` is already mirrored in the URDF, so
+    copying xArm's ``det = -1`` left frame would double-count the chirality and
+    invert two of the three left-wrist rotation axes. All four entries must be
+    proper rotations.
+    """
+    from paradex.transforms.coordinate import DEVICE2GLOBAL, DEVICE2WRIST
 
-    message = str(excinfo.value)
-    assert "DEVICE2WRIST['openarm_vive_Left']" in message
-    assert "DEVICE2GLOBAL['openarm']" in message
-    assert "coordinate/retargeting unit" in message
+    for key in ("openarm_vive_Left", "openarm_vive_Right",
+                "openarm_Left", "openarm_Right"):
+        det = np.linalg.det(DEVICE2WRIST[key][:3, :3])
+        assert det == pytest.approx(1.0, abs=1e-9), f"{key} has det {det:+.6f}"
+
+    assert np.allclose(DEVICE2GLOBAL["openarm"], np.eye(4))
 
 
-def test_missing_hand_retargetor_raises_actionable_error(monkeypatch, openarm_frames):
+def test_openarm_builds_with_hand_retargetor(monkeypatch, openarm_frames):
+    """With the hand unit landed, a bimanual arm+hand session constructs."""
     monkeypatch.setattr(capture_module, "get_arm", lambda *_a, **_k: FakeArm())
     monkeypatch.setattr(capture_module, "get_hand", lambda **_k: FakeHand())
     monkeypatch.setattr(
         vive_receiver_module, "ViveManusROSReceiver", lambda **_k: object()
     )
 
-    with pytest.raises(RuntimeError, match="Cannot build a Retargetor"):
-        capture_module.CaptureSession(
-            camera=False,
-            arm="openarm_v10",
-            hand="openarm_rh56f1",
-            teleop="vive",
-            hand_side="bimanual",
-        )
+    session = capture_module.CaptureSession(
+        camera=False,
+        arm="openarm_v10",
+        hand="openarm_rh56f1",
+        teleop="vive",
+        hand_side="bimanual",
+    )
+
+    assert session.retargetor is not None
 
 
 def test_unknown_arm_controller_raises_instead_of_none(monkeypatch):
