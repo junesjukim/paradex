@@ -624,6 +624,16 @@ def wrist_camera_optical_in_link7(
 
 @lru_cache(maxsize=4)
 def _pin_model(urdf_path: str):
+    """Cached ``(model, data)`` for one URDF.
+
+    The ``pin.Data`` is **shared** by every caller, and each FK call overwrites
+    it, so this module is **not thread-safe**: two threads calling
+    :func:`wrist_camera_pose` concurrently can interleave their
+    ``forwardKinematics`` and read each other's results.  Every public function
+    here re-runs FK before reading and copies the result out, so single-threaded
+    use is always correct.  If you need concurrency, build your own
+    ``pin.Data`` per thread.
+    """
     import pinocchio as pin
 
     model = pin.buildModelFromUrdf(urdf_path)

@@ -85,6 +85,17 @@ def rot_angle_deg(R):
     return math.degrees(math.acos(float(np.clip(c, -1.0, 1.0))))
 
 
+def _clear_wristcam_caches():
+    """Drop every lru_cache in the module (they key on a possibly-None urdf_path)."""
+    for fn in (
+        wc.load_wristcam_chain,
+        wc._parse_urdf_joints,
+        wc.joint_order,
+        wc._pin_model,
+    ):
+        fn.cache_clear()
+
+
 # --------------------------------------------------------------------------- #
 # URDF discovery / parsing
 # --------------------------------------------------------------------------- #
@@ -95,6 +106,60 @@ def test_default_urdf_path_exists_and_has_wristcams(urdf_path):
 
     assert os.path.isfile(urdf_path), urdf_path
     assert wc._urdf_has_wristcam(urdf_path)
+
+
+def test_urdf_discovery_prefers_vendored_and_rejects_one_without_wristcams(
+    tmp_path, monkeypatch, urdf_path
+):
+    """Unit 1 vendors a copy into rsc/robot/ in parallel; it must win over the bundle.
+
+    A candidate that does not actually carry the wrist-camera joints must be
+    skipped rather than silently accepted -- a partial vendoring should not be
+    able to quietly change every number this module produces.
+    """
+    import shutil
+
+    # load_wristcam_chain / _parse_urdf_joints are cached on (side, urdf_path),
+    # and a urdf_path of None resolves through default_urdf_path() *inside* the
+    # cached call. Clear them so this test cannot poison, or be poisoned by,
+    # anything that resolved the default while it was monkeypatched.
+    _clear_wristcam_caches()
+
+    fake_rsc = tmp_path / "rsc"
+    vendored_dir = fake_rsc / "robot" / "openarm_v10"
+    vendored_dir.mkdir(parents=True)
+    monkeypatch.setattr(wc, "_repo_rsc_robot_dir", lambda: str(fake_rsc / "robot"))
+    monkeypatch.delenv(wc.URDF_ENV_VAR, raising=False)
+
+    # Nothing vendored yet -> the absolute bundle path.
+    assert wc.default_urdf_path() == wc.BUNDLE_URDF_PATH
+
+    # A URDF without the wrist cameras must not be accepted, even though it
+    # sorts first alphabetically and lives in the preferred directory.
+    bogus = vendored_dir / "aaa_bogus.urdf"
+    bogus.write_text('<?xml version="1.0"?><robot name="bogus"/>')
+    assert wc.default_urdf_path() == wc.BUNDLE_URDF_PATH
+
+    # A real vendored copy wins.
+    vendored = vendored_dir / "v10_complete_mujoco.urdf"
+    shutil.copy(urdf_path, vendored)
+    assert wc.default_urdf_path() == str(vendored)
+
+    # ... and the environment override beats even that.
+    monkeypatch.setenv(wc.URDF_ENV_VAR, urdf_path)
+    assert wc.default_urdf_path() == urdf_path
+
+    _clear_wristcam_caches()
+
+
+def test_urdf_discovery_raises_when_nothing_usable(tmp_path, monkeypatch):
+    _clear_wristcam_caches()
+    monkeypatch.setattr(wc, "_repo_rsc_robot_dir", lambda: str(tmp_path / "nope"))
+    monkeypatch.setattr(wc, "BUNDLE_URDF_PATH", str(tmp_path / "also_nope.urdf"))
+    monkeypatch.delenv(wc.URDF_ENV_VAR, raising=False)
+    with pytest.raises(FileNotFoundError):
+        wc.default_urdf_path()
+    _clear_wristcam_caches()
 
 
 @pytest.mark.parametrize("side", wc.SIDES)
