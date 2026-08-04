@@ -698,6 +698,63 @@ def test_projection_axis_signs_are_opencv(measured_intrinsics, urdf_path):
     assert d[1] > c[1] and d[0] == pytest.approx(c[0])
 
 
+@pytest.mark.parametrize("side", wc.SIDES)
+@pytest.mark.parametrize("distort", [False, True])
+def test_projection_matches_cv2_project_points(side, distort, urdf_path):
+    """Independent implementation check against OpenCV's own projection.
+
+    Uses a non-trivial, non-symmetric distortion vector so the Brown-Conrady
+    model is actually exercised rather than short-circuited by zeros.
+    """
+    cv2 = pytest.importorskip("cv2")
+    rng = np.random.default_rng(7)
+
+    dist = np.array([0.12, -0.05, 0.003, -0.002, 0.01])
+    nominal = wc.d405_nominal_intrinsics()
+    intr = wc.D405Intrinsics.from_measured(nominal.K, 848, 480, dist, serial="CV2")
+
+    q = wc.READY_POSE
+    T = wc.wrist_camera_pose(q, side, frame="world", optical=True, urdf_path=urdf_path)
+    pts_cam = np.column_stack(
+        [
+            rng.uniform(-0.10, 0.10, 40),
+            rng.uniform(-0.08, 0.08, 40),
+            rng.uniform(0.10, 0.60, 40),
+        ]
+    )
+    pts_world = pts_cam @ T[:3, :3].T + T[:3, 3]
+
+    cam_from_world = wc.invert_transform(T)
+    rvec, _ = cv2.Rodrigues(cam_from_world[:3, :3])
+    tvec = cam_from_world[:3, 3]
+
+    ours = wc.project_points(
+        pts_world, q, side, intrinsics=intr, frame="world", distort=distort,
+        urdf_path=urdf_path,
+    )["uv"]
+    theirs, _ = cv2.projectPoints(
+        pts_world.reshape(-1, 1, 3), rvec, tvec, intr.K,
+        dist if distort else np.zeros(5),
+    )
+    np.testing.assert_allclose(ours, theirs.reshape(-1, 2), atol=1e-8)
+
+
+def test_camera_rays_match_cv2_undistort_points(measured_intrinsics, urdf_path):
+    """camera_rays' z-normalised directions are cv2.undistortPoints' output."""
+    cv2 = pytest.importorskip("cv2")
+    rng = np.random.default_rng(11)
+    uv = np.column_stack([rng.uniform(0, 848, 25), rng.uniform(0, 480, 25)])
+
+    ours = wc.camera_rays(
+        uv, None, "left", intrinsics=measured_intrinsics, urdf_path=urdf_path
+    )["direction_camera"]
+    theirs = cv2.undistortPoints(
+        uv.reshape(-1, 1, 2), measured_intrinsics.K, np.zeros(5)
+    ).reshape(-1, 2)
+    theirs = np.column_stack([theirs, np.ones(len(theirs))])
+    np.testing.assert_allclose(ours, theirs, atol=1e-9)
+
+
 def test_camera_rays_origin_and_direction(measured_intrinsics, urdf_path):
     T = wc.wrist_camera_pose(None, "left", frame="world", optical=True, urdf_path=urdf_path)
     rays = wc.camera_rays(
