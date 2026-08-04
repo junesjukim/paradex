@@ -1,0 +1,267 @@
+{
+  "configById": {
+    "3D!openarm_scene": {
+      "cameraState": {
+        "perspective": true,
+        "distance": 2.6,
+        "phi": 55.0,
+        "thetaOffset": -130.0,
+        "targetOffset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "fovy": 45,
+        "near": 0.1,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {
+        "transforms": {
+          "visible": false
+        }
+      },
+      "transforms": {},
+      "topics": {
+        "/robot_description": {
+          "visible": false
+        }
+      },
+      "layers": {
+        "grid": {
+          "visible": true,
+          "drawBehind": false,
+          "frameLocked": true,
+          "label": "Grid",
+          "instanceId": "paradex-teleop-grid",
+          "layerId": "foxglove.Grid",
+          "size": 10,
+          "divisions": 10,
+          "lineWidth": 1,
+          "color": "#248eff",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ]
+        },
+        "paradex-teleop-urdf": {
+          "displayMode": "auto",
+          "fallbackColor": "#ffffff",
+          "showAxis": false,
+          "axisScale": 1,
+          "showOutlines": true,
+          "opacity": 1,
+          "visible": true,
+          "frameLocked": true,
+          "instanceId": "paradex-teleop-urdf",
+          "label": "URDF",
+          "layerId": "foxglove.Urdf",
+          "sourceType": "topic",
+          "url": "",
+          "filePath": "",
+          "parameter": "",
+          "topic": "/robot_description",
+          "framePrefix": "",
+          "order": 1,
+          "links": {}
+        }
+      },
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "imageMode": {}
+    },
+    "Publish!ep_name": {
+      "topicName": "/paradex/teleop/cmd",
+      "datatype": "std_msgs/msg/String",
+      "buttonText": "SET EPISODE NAME",
+      "buttonTooltip": "Edit the text inside the quotes, then click. Grammar: \"set_name:<your name>\". No / \\ or control characters; max 128 chars. Applied to the next episode when idle, renames the current one while recording.",
+      "buttonColor": "#5e35b1",
+      "advancedView": true,
+      "value": "{\n  \"data\": \"set_name:<type here>\"\n}"
+    },
+    "Publish!ep_start": {
+      "topicName": "/paradex/teleop/cmd",
+      "datatype": "std_msgs/msg/String",
+      "buttonText": "START",
+      "buttonTooltip": "Open a new episode. Only valid from IDLE. Publishes 'start' on /paradex/teleop/cmd",
+      "buttonColor": "#1565c0",
+      "advancedView": false,
+      "value": "{\n  \"data\": \"start\"\n}"
+    },
+    "Publish!ep_pause": {
+      "topicName": "/paradex/teleop/cmd",
+      "datatype": "std_msgs/msg/String",
+      "buttonText": "PAUSE",
+      "buttonTooltip": "Suspend the running episode (the clock stops). Only valid while RECORDING.",
+      "buttonColor": "#ef6c00",
+      "advancedView": false,
+      "value": "{\n  \"data\": \"pause\"\n}"
+    },
+    "Publish!ep_resume": {
+      "topicName": "/paradex/teleop/cmd",
+      "datatype": "std_msgs/msg/String",
+      "buttonText": "RESUME",
+      "buttonTooltip": "Continue a paused episode. Only valid while PAUSED.",
+      "buttonColor": "#00838f",
+      "advancedView": false,
+      "value": "{\n  \"data\": \"resume\"\n}"
+    },
+    "Publish!ep_success": {
+      "topicName": "/paradex/teleop/cmd",
+      "datatype": "std_msgs/msg/String",
+      "buttonText": "SUCCESS",
+      "buttonTooltip": "Close the episode and keep it, tallied as a success.",
+      "buttonColor": "#2e7d32",
+      "advancedView": false,
+      "value": "{\n  \"data\": \"success\"\n}"
+    },
+    "Publish!ep_fail": {
+      "topicName": "/paradex/teleop/cmd",
+      "datatype": "std_msgs/msg/String",
+      "buttonText": "FAIL",
+      "buttonTooltip": "Close the episode and keep it, tallied as a failure.",
+      "buttonColor": "#c62828",
+      "advancedView": false,
+      "value": "{\n  \"data\": \"fail\"\n}"
+    },
+    "Publish!ep_discard": {
+      "topicName": "/paradex/teleop/cmd",
+      "datatype": "std_msgs/msg/String",
+      "buttonText": "DISCARD",
+      "buttonTooltip": "Close the episode and throw it away, tallied as a discard.",
+      "buttonColor": "#616161",
+      "advancedView": false,
+      "value": "{\n  \"data\": \"discard\"\n}"
+    },
+    "Publish!ep_refresh": {
+      "topicName": "/paradex/teleop/cmd",
+      "datatype": "std_msgs/msg/String",
+      "buttonText": "REFRESH STATUS",
+      "buttonTooltip": "No-op that forces one status publish. If 'seq' below does not jump when you click this, the bridge is not running.",
+      "buttonColor": "#37474f",
+      "advancedView": false,
+      "value": "{\n  \"data\": \"status\"\n}"
+    },
+    "Indicator!ep_state": {
+      "path": "/paradex/teleop/state.data",
+      "style": "background",
+      "fallbackColor": "#7d7d7d",
+      "fallbackLabel": "NO STATUS - BRIDGE OFFLINE?",
+      "rules": [
+        {
+          "operator": "=",
+          "rawValue": "idle",
+          "color": "#4a5b6b",
+          "label": "IDLE - ready to start"
+        },
+        {
+          "operator": "=",
+          "rawValue": "recording",
+          "color": "#2e7d32",
+          "label": "RECORDING"
+        },
+        {
+          "operator": "=",
+          "rawValue": "paused",
+          "color": "#ef6c00",
+          "label": "PAUSED"
+        },
+        {
+          "operator": "=",
+          "rawValue": "error",
+          "color": "#c62828",
+          "label": "ERROR - read status"
+        }
+      ]
+    },
+    "RawMessages!ep_status": {
+      "topicPath": "/paradex/teleop/status.data",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "expansion": "all",
+      "fontSize": 14
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "first": "3D!openarm_scene",
+    "second": {
+      "first": {
+        "first": "Publish!ep_name",
+        "second": {
+          "first": {
+            "first": "Publish!ep_start",
+            "second": {
+              "first": "Publish!ep_pause",
+              "second": "Publish!ep_resume",
+              "direction": "row",
+              "splitPercentage": 50
+            },
+            "direction": "row",
+            "splitPercentage": 34
+          },
+          "second": {
+            "first": "Publish!ep_success",
+            "second": {
+              "first": "Publish!ep_fail",
+              "second": {
+                "first": "Publish!ep_discard",
+                "second": "Publish!ep_refresh",
+                "direction": "row",
+                "splitPercentage": 50
+              },
+              "direction": "row",
+              "splitPercentage": 34
+            },
+            "direction": "row",
+            "splitPercentage": 25
+          },
+          "direction": "column",
+          "splitPercentage": 50
+        },
+        "direction": "column",
+        "splitPercentage": 30
+      },
+      "second": {
+        "first": "Indicator!ep_state",
+        "second": "RawMessages!ep_status",
+        "direction": "column",
+        "splitPercentage": 30
+      },
+      "direction": "column",
+      "splitPercentage": 62
+    },
+    "direction": "row",
+    "splitPercentage": 48
+  }
+}
