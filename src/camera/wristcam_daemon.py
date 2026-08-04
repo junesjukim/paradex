@@ -77,6 +77,7 @@ class WristcamServerDaemon(object):
         preview_fps=4.0,
         monitor_period=0.1,
         command_timeout_ms=5000,
+        controller_timeout=15.0,
         start_threads=True,
         open_on_start=True,
         **recorder_kwargs
@@ -94,6 +95,11 @@ class WristcamServerDaemon(object):
         self.preview_period = 1.0 / max(0.1, float(preview_fps))
         self.monitor_period = float(monitor_period)
         self.command_timeout_ms = int(command_timeout_ms)
+        # The receive timeout is only how often the watchdog gets to look; the
+        # controller is not considered gone until controller_timeout elapses.
+        # WristcamRemoteController heartbeats at 1 Hz to stay inside it.
+        self.controller_timeout = float(controller_timeout)
+        self._last_command_time = time.perf_counter()
 
         self.ctx = zmq.Context()
         self.current_controller = None
@@ -189,15 +195,18 @@ class WristcamServerDaemon(object):
         return jpeg
 
     def describe(self):
+        recorder = self.recorder  # reload() can swap it underneath us
         try:
-            cameras = self.recorder.stats()
+            cameras = recorder.stats()
+            error = bool(recorder.is_error())
         except Exception as exc:
             cameras = {"error": str(exc)}
+            error = True
         return {
             "backend": "realsense-d405",
             "state": self.state,
             "controller": self.current_controller or "None",
-            "error": bool(self.recorder.is_error()),
+            "error": error,
             "cameras": cameras,
         }
 
@@ -254,9 +263,13 @@ class WristcamServerDaemon(object):
         try:
             while not self._shutdown_event.is_set():
                 try:
-                    socket.send_json(self.describe())
+                    # default=str so one unexpected value can never kill the
+                    # status feed; recv_json() on the subscriber still works.
+                    socket.send(json.dumps(self.describe(), default=str).encode("utf-8"))
                 except zmq.ZMQError:
                     break
+                except Exception:
+                    traceback.print_exc()
                 time.sleep(self.monitor_period)
         finally:
             socket.close(linger=0)
@@ -269,21 +282,37 @@ class WristcamServerDaemon(object):
         try:
             while not self._shutdown_event.is_set():
                 try:
-                    command = socket.recv_json()
+                    raw = socket.recv()
                 except zmq.Again:
                     self._handle_command_timeout()
                     continue
                 except zmq.ZMQError:
                     break
+
+                # A REP socket owes exactly one reply per request, so from here on
+                # every path must send something or the control plane wedges.
+                self._last_command_time = time.perf_counter()
                 try:
+                    command = json.loads(raw.decode("utf-8"))
+                    if not isinstance(command, dict):
+                        raise ValueError("command must be a JSON object")
                     response = self.execute_command(command)
-                except Exception as exc:  # pragma: no cover - defensive
+                except Exception as exc:
                     traceback.print_exc()
                     response = {"status": "error", "msg": "{}: {}".format(type(exc).__name__, exc)}
                 try:
                     socket.send_json(response)
                 except zmq.ZMQError:
                     break
+                except Exception as exc:
+                    # Nothing was transmitted, so the socket still owes a reply.
+                    traceback.print_exc()
+                    try:
+                        socket.send_json(
+                            {"status": "error", "msg": "unserializable response: {}".format(exc)}
+                        )
+                    except Exception:
+                        break
         finally:
             socket.close(linger=0)
 
@@ -292,9 +321,11 @@ class WristcamServerDaemon(object):
 
         if self._shutdown_event.is_set() or self.current_controller is None:
             return
+        if time.perf_counter() - self._last_command_time < self.controller_timeout:
+            return
         print(
-            "[Wristcam] command socket timeout; stopping the recording and releasing {}.".format(
-                self.current_controller
+            "[Wristcam] no command for {:.0f}s; stopping the recording and releasing {}.".format(
+                self.controller_timeout, self.current_controller
             ),
             flush=True,
         )
@@ -455,6 +486,14 @@ def build_parser():
     parser.add_argument("--command-port", type=int, default=WRISTCAM_COMMAND_PORT)
     parser.add_argument("--preview-port", type=int, default=WRISTCAM_PREVIEW_PORT)
     parser.add_argument("--preview-fps", type=float, default=4.0)
+    parser.add_argument(
+        "--controller-timeout",
+        type=float,
+        default=15.0,
+        help="Seconds of silence after which a registered controller is released "
+        "and its episode flushed. WristcamRemoteController heartbeats at 1 Hz; "
+        "raise this if you drive the agent with a client that does not.",
+    )
     return parser
 
 
@@ -482,6 +521,7 @@ def main(argv=None):
             command_port=args.command_port,
             preview_port=args.preview_port,
             preview_fps=args.preview_fps,
+            controller_timeout=args.controller_timeout,
         )
         while True:
             time.sleep(1)

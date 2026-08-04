@@ -282,9 +282,17 @@ class PyrealsenseDeviceHandle(object):
             return None
 
         # librealsense recycles the frame buffer once the frameset is released, so
-        # the arrays must be copied out, not merely wrapped.
-        color = np.array(color_frame.get_data(), dtype=np.uint8, copy=True)
-        depth = np.array(depth_frame.get_data(), dtype=np.uint16, copy=True)
+        # the arrays must be copied out, not merely wrapped.  ``asanyarray`` is the
+        # documented idiom: it takes the shape and dtype from the SDK's buffer
+        # protocol.  Never pass ``dtype=`` here -- that would silently *cast* a
+        # mis-negotiated stream format instead of failing.
+        color = np.asanyarray(color_frame.get_data()).copy()
+        depth = np.asanyarray(depth_frame.get_data()).copy()
+        if depth.dtype != np.uint16:
+            raise WristcamError(
+                "Depth stream for {} came back as {} rather than uint16 (z16); "
+                "refusing to record, the metric depth would be corrupted.".format(self.serial, depth.dtype)
+            )
 
         domain = "unknown"
         get_domain = getattr(color_frame, "get_frame_timestamp_domain", None)
@@ -320,6 +328,8 @@ class PyrealsenseSDK(object):
 
     def __init__(self, rs_module=None):
         self._rs = rs_module
+        self._context = None
+        self._context_lock = threading.Lock()
 
     @property
     def rs(self):
@@ -327,10 +337,23 @@ class PyrealsenseSDK(object):
             self._rs = _import_pyrealsense2()
         return self._rs
 
+    @property
+    def context(self):
+        """One long-lived ``rs.context``.
+
+        Building a context per call is slow and, worse, the device handles it
+        hands out are only valid while it is alive.  Both cameras share this one.
+        """
+
+        with self._context_lock:
+            if self._context is None:
+                self._context = self.rs.context()
+            return self._context
+
     def list_devices(self):
         rs = self.rs
         devices = []
-        for device in rs.context().query_devices():
+        for device in self.context.query_devices():
             entry = {"serial": str(device.get_info(rs.camera_info.serial_number))}
             for key, info in (("name", "name"), ("firmware", "firmware_version")):
                 try:
@@ -424,10 +447,6 @@ class _ColorWriter(object):
     def video_path(self):
         return os.path.join(self.directory, "color.mp4")
 
-    @property
-    def pattern(self):
-        return "color/color_%06d.png" if self.fmt == "png" else os.path.basename(self.video_path)
-
     def write(self, index, color):
         if self.fmt == "png":
             path = os.path.join(self.directory, "color", "color_%06d.png" % index)
@@ -493,10 +512,29 @@ class _CameraSession(object):
         self.started_host_time = None
         self.stopped_host_time = None
 
+    @staticmethod
+    def _discard(path):
+        # An mp4 frame cannot be un-written, but a per-frame file can.
+        if path and path.endswith((".png", ".npy")) and os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
     def write(self, bundle):
         index = self.frame_count
-        self.color_writer.write(index, bundle.color)
-        self.depth_writer.write(index, bundle.depth)
+        depth_path = None
+        color_path = None
+        try:
+            depth_path = self.depth_writer.write(index, bundle.depth)
+            color_path = self.color_writer.write(index, bundle.color)
+        except Exception:
+            # Keep the archive self-consistent: a half-written frame must leave no
+            # trace, so len(depth sequence) == frame_count == len(timestamps) holds
+            # even when a write fails mid-frame.
+            self._discard(depth_path)
+            self._discard(color_path)
+            raise
         self.sdk_timestamps.append(bundle.sdk_timestamp_ms)
         self.host_timestamps.append(bundle.host_time)
         self.monotonic_timestamps.append(bundle.monotonic)
@@ -599,8 +637,10 @@ class _WristCamera(object):
     def open(self):
         """Start the worker thread.  Returns immediately; use ``startup_event``."""
 
-        if self._thread is not None and self._thread.is_alive():
-            return
+        if self._thread is not None:
+            if self._thread.is_alive():
+                return
+            self._thread.join(timeout=self.config["join_timeout"])
         self.stop_event.clear()
         self.startup_event.clear()
         self.ready_event.clear()
@@ -705,7 +745,31 @@ class _WristCamera(object):
 
     # -- recording ---------------------------------------------------------------
 
+    def discard_recording(self):
+        """Drop an in-flight session without writing timestamps or metadata."""
+
+        self.record_event.clear()
+        with self._session_lock:
+            session, self._session = self._session, None
+        if session is None:
+            return
+        if session.frame_count:
+            print(
+                "{} discarding {} unsaved frames from {}".format(
+                    self.tag, session.frame_count, session.cam_dir
+                ),
+                flush=True,
+            )
+        for writer in (session.color_writer, session.depth_writer):
+            try:
+                writer.close()
+            except Exception:
+                traceback.print_exc()
+
     def prepare(self, cam_dir):
+        # A second prepare() without a stop() must not leak the first session's
+        # writers (an unreleased cv2.VideoWriter never flushes its file).
+        self.discard_recording()
         os.makedirs(cam_dir, exist_ok=True)
         color_writer = _ColorWriter(
             cam_dir,
@@ -760,6 +824,9 @@ class _WristCamera(object):
                 "format": "bgr8",
                 "archive": self.config["color_format"],
                 "lossless": self.config["color_format"] == "png",
+                "pattern": "color/color_%06d.png"
+                if self.config["color_format"] == "png"
+                else "color.mp4",
             },
             "depth": {
                 "width": int(self.config["depth_size"][0]),
@@ -1027,12 +1094,7 @@ class RealsenseD405Recorder(object):
         with self._state_lock:
             self._recording = False
             for camera in self.cameras.values():
-                camera.record_event.clear()
-                with camera._session_lock:
-                    session, camera._session = camera._session, None
-                if session is not None:
-                    session.color_writer.close()
-                    session.depth_writer.close()
+                camera.discard_recording()
         print("[Wristcam] aborted.", flush=True)
 
     def get_data(self, include_images=False):
@@ -1063,7 +1125,12 @@ class RealsenseD405Recorder(object):
         return any(camera.error_event.is_set() for camera in self.cameras.values())
 
     def validate(self, timeout=5.0):
-        """Block until every camera has delivered a fresh frame."""
+        """Block until every camera delivers a *new* frame.
+
+        Deliberately stricter than "has ever produced a frame": a camera that
+        died five minutes ago still has a cached last frame, and the whole point
+        of this call is to prove the streams are live right now.
+        """
 
         if not self._opened:
             self.open()
@@ -1075,12 +1142,15 @@ class RealsenseD405Recorder(object):
                 camera = self.cameras[role]
                 if camera.error_event.is_set():
                     continue
-                if camera._frames_seen > baseline[role] or camera.latest() is not None:
+                if camera._frames_seen > baseline[role]:
                     pending.discard(role)
             if pending:
-                time.sleep(0.02)
+                time.sleep(0.005)
         stale = {
-            role: (self.cameras[role].error_message or "no frame within {:.1f}s".format(float(timeout)))
+            role: (
+                self.cameras[role].error_message
+                or "no new frame within {:.1f}s".format(float(timeout))
+            )
             for role in sorted(pending)
         }
         stale.update(
@@ -1309,6 +1379,7 @@ class WristcamRemoteController(object):
         ping_port=WRISTCAM_PING_PORT,
         preview_port=WRISTCAM_PREVIEW_PORT,
         timeout_ms=30000,
+        heartbeat_period=1.0,
         connect=True,
     ):
         import zmq
@@ -1336,10 +1407,14 @@ class WristcamRemoteController(object):
         self._lock = threading.Lock()
         self.error_event = threading.Event()
         self._closed = False
+        self.heartbeat_period = float(heartbeat_period)
+        self._heartbeat_stop = threading.Event()
+        self._heartbeat_thread = None
 
         print("[WristcamRemote] connected to {}:{}".format(self.host, self.command_port), flush=True)
         if connect:
             self.register()
+            self.start_heartbeat()
 
     # -- transport ---------------------------------------------------------------
 
@@ -1398,6 +1473,42 @@ class WristcamRemoteController(object):
 
     # -- lifecycle verbs ---------------------------------------------------------
 
+    def start_heartbeat(self):
+        """Keep the agent's controller lock alive during a long episode.
+
+        Nothing else talks to the agent between ``start`` and ``stop``, and its
+        watchdog releases a silent controller (stopping the recording with it),
+        so an idle episode must be kept warm.  It doubles as the error channel:
+        a camera that dies mid-episode flips :meth:`is_error` here.
+        """
+
+        if self.heartbeat_period <= 0 or self._heartbeat_thread is not None:
+            return
+        self._heartbeat_stop.clear()
+        self._heartbeat_thread = threading.Thread(
+            target=self._heartbeat_loop, name="wristcam-heartbeat", daemon=True
+        )
+        self._heartbeat_thread.start()
+
+    def _heartbeat_loop(self):
+        while not self._heartbeat_stop.wait(self.heartbeat_period):
+            if self._closed:
+                return
+            try:
+                self.heartbeat()
+            except WristcamRemoteControllerError as exc:
+                self.error_event.set()
+                print("[WristcamRemote] heartbeat failed: {}".format(exc), flush=True)
+            except Exception:
+                self.error_event.set()
+                traceback.print_exc()
+
+    def stop_heartbeat(self):
+        self._heartbeat_stop.set()
+        thread, self._heartbeat_thread = self._heartbeat_thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=(self.timeout_ms / 1000.0) + 1.0)
+
     def register(self):
         return self._request({"action": "register"})
 
@@ -1449,6 +1560,7 @@ class WristcamRemoteController(object):
         with self._lock:
             if self._closed:
                 return
+        self.stop_heartbeat()
         try:
             self.send_command({"action": "end"})
         except Exception as exc:

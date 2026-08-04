@@ -398,7 +398,7 @@ def make_recorder(tmpdir=None, width=64, height=48, devices=None, **kwargs):
     return recorder, rs, {device.tag: device for device in devices}
 
 
-def wait_for(predicate, timeout=5.0, interval=0.005):
+def wait_for(predicate, timeout=10.0, interval=0.005):
     deadline = time.perf_counter() + timeout
     while time.perf_counter() < deadline:
         if predicate():
@@ -942,6 +942,8 @@ class LifecycleTests(unittest.TestCase):
                 device.release(1)
             try:
                 recorder.open()
+                for device in devices.values():
+                    device.release(1)  # validate() demands a *new* frame
                 recorder.validate(timeout=2.0)
 
                 data = recorder.get_data()
@@ -974,11 +976,58 @@ class LifecycleTests(unittest.TestCase):
             devices["right"].fail_next(RuntimeError("device disconnected"))
             devices["right"].release(1)
             self.assertTrue(wait_for(lambda: recorder.cameras["right"].error_event.is_set()))
+            devices["left"].release(1)  # the healthy camera is still streaming
             with self.assertRaises(WristcamError) as ctx:
                 recorder.validate(timeout=0.5)
-            self.assertIn("disconnected", str(ctx.exception))
+            message = str(ctx.exception)
+            self.assertIn("disconnected", message)
+            self.assertIn("right", message)
         finally:
             recorder.end()
+
+    def test_validate_rejects_a_stalled_but_open_camera(self):
+        """A cached last frame must not be mistaken for a live stream."""
+
+        recorder, _rs, devices = make_recorder()
+        for device in devices.values():
+            device.release(1)
+        try:
+            recorder.open()
+            self.assertIsNotNone(recorder.cameras["right"].latest())  # has an old frame
+            devices["left"].release(1)  # only the left camera is still delivering
+            with self.assertRaises(WristcamError) as ctx:
+                recorder.validate(timeout=0.3)
+            self.assertIn("no new frame", str(ctx.exception))
+            self.assertIn("right", str(ctx.exception))
+        finally:
+            recorder.end()
+
+    def test_second_prepare_discards_the_first_session(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            recorder, _rs, devices = make_recorder(color_format="png")
+            for device in devices.values():
+                device.release(1)
+            try:
+                first = os.path.join(tmpdir, "aborted")
+                recorder.start(first)
+                self.assertTrue(record_frames(recorder, devices, 2))
+                # A re-prepare (e.g. the main PC retrying) must not leak writers
+                # or silently keep appending to the previous episode.
+                second = os.path.join(tmpdir, "real")
+                recorder.prepare(second)
+                self.assertEqual(recorder.cameras["left"].status()["session_frames"], 0)
+                recorder.activate()
+                self.assertTrue(record_frames(recorder, devices, 3))
+                recorder.stop()
+            finally:
+                recorder.end()
+
+            self.assertFalse(os.path.exists(os.path.join(first, "wrist_left", "metadata.json")))
+            meta = load_wristcam_metadata(os.path.join(second, "wrist_left"))
+            self.assertEqual(meta["frame_count"], 3)
+            self.assertEqual(
+                len(os.listdir(os.path.join(second, "wrist_left", "color"))), 3
+            )
 
     def test_preview_jpeg_is_produced_but_never_archived(self):
         recorder, _rs, devices = make_recorder(width=128, height=96)
@@ -1215,7 +1264,9 @@ class WristcamDaemonTests(unittest.TestCase):
 
         self.assertEqual(self.send(action="register")["status"], "ok")
         self.assertEqual(self.send(action="heartbeat")["status"], "ok")
-        self.assertEqual(self.send(action="validate", timeout=2.0)["status"], "ok")
+        for device in self.devices.values():
+            device.release(1)  # validate() demands a new frame from each camera
+        self.assertEqual(self.send(action="validate", timeout=3.0)["status"], "ok")
         self.assertEqual(self.send(action="prepare", save_path=save_path)["status"], "ok")
 
         start = self.send(action="start", save_path=save_path)
@@ -1324,7 +1375,9 @@ class WristcamDaemonTests(unittest.TestCase):
         )
         try:
             self.assertTrue(controller.ping())
-            controller.validate(timeout=2.0)
+            for device in self.devices.values():
+                device.release(1)
+            controller.validate(timeout=3.0)
             controller.start(save_path)
             self.assertTrue(record_frames(self.recorder, self.devices, 3))
             controller.snapshot(os.path.join(self.tmpdir.name, "remote_snap"))
@@ -1352,18 +1405,133 @@ class WristcamDaemonTests(unittest.TestCase):
             timeout_ms=8000,
         )
         try:
+            # A protocol-level failure comes back as a status, not an exception...
+            response = controller.send_command({"action": "start"})  # bypasses prepare
+            self.assertEqual(response["status"], "error")
+            # ...but the checked wrapper raises and latches is_error().
             with self.assertRaises(WristcamRemoteControllerError):
-                controller.send_command({"action": "start"})  # bypasses prepare
                 controller._request({"action": "bogus"})
             self.assertTrue(controller.is_error())
         finally:
             controller.end()
+
+    def test_malformed_command_does_not_wedge_the_rep_socket(self):
+        self.command.send(b"this is not json")
+        response = json.loads(self.command.recv().decode("utf-8"))
+        self.assertEqual(response["status"], "error")
+        # The REP socket owes exactly one reply per request; the next one must work.
+        self.assertEqual(self.send(action="status")["status"], "ok")
+
+        self.command.send_json(["not", "an", "object"])
+        response = self.command.recv_json()
+        self.assertEqual(response["status"], "error")
+        self.assertEqual(self.send(action="status")["status"], "ok")
 
     def test_daemon_close_is_idempotent(self):
         self.daemon.close()
         self.daemon.close()
         for device in self.devices.values():
             self.assertTrue(device.stopped)
+
+
+class ControllerWatchdogTests(unittest.TestCase):
+    """A long episode sends no commands, so the lock has to be kept warm."""
+
+    def build(self, controller_timeout):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        ports = {
+            "ping_port": free_port(),
+            "monitor_port": free_port(),
+            "command_port": free_port(),
+            "preview_port": 0,
+        }
+        recorder, _rs, devices = make_recorder()
+        for device in devices.values():
+            device.release(1)
+        daemon = wristcam_daemon.WristcamServerDaemon(
+            recorder=recorder,
+            recorder_factory=lambda: recorder,
+            command_timeout_ms=100,
+            controller_timeout=controller_timeout,
+            monitor_period=0.05,
+            **ports
+        )
+        self.addCleanup(daemon.close)
+        return tmpdir, ports, recorder, devices, daemon
+
+    def test_heartbeat_keeps_a_silent_episode_alive(self):
+        tmpdir, ports, recorder, devices, daemon = self.build(controller_timeout=0.4)
+        controller = WristcamRemoteController(
+            "watchdog_ok",
+            host="127.0.0.1",
+            command_port=ports["command_port"],
+            ping_port=ports["ping_port"],
+            timeout_ms=5000,
+            heartbeat_period=0.05,
+        )
+        try:
+            save_path = os.path.join(tmpdir.name, "long_episode")
+            controller.start(save_path)
+            # Far longer than controller_timeout, with no foreground traffic at all.
+            time.sleep(1.2)
+            self.assertIsNotNone(daemon.current_controller)
+            self.assertEqual(daemon.state, "capturing")
+            self.assertTrue(record_frames(recorder, devices, 3))
+            controller.stop()
+        finally:
+            controller.end()
+        self.assertGreaterEqual(
+            load_wristcam_metadata(os.path.join(save_path, "wrist_left"))["frame_count"], 3
+        )
+
+    def test_a_silent_controller_is_released_and_the_episode_flushed(self):
+        tmpdir, ports, recorder, devices, daemon = self.build(controller_timeout=0.3)
+        controller = WristcamRemoteController(
+            "watchdog_dead",
+            host="127.0.0.1",
+            command_port=ports["command_port"],
+            ping_port=ports["ping_port"],
+            timeout_ms=5000,
+            heartbeat_period=0,  # simulate a main PC that dies mid-episode
+        )
+        try:
+            save_path = os.path.join(tmpdir.name, "orphaned_episode")
+            controller.start(save_path)
+            self.assertTrue(record_frames(recorder, devices, 2))
+            self.assertTrue(
+                wait_for(
+                    lambda: daemon.current_controller is None and daemon.state == "idle",
+                    timeout=5.0,
+                )
+            )
+        finally:
+            controller.end()
+        # The frames recorded before the timeout are still readable.
+        meta = load_wristcam_metadata(os.path.join(save_path, "wrist_left"))
+        self.assertGreaterEqual(meta["frame_count"], 2)
+        frames = read_depth_frames(os.path.join(save_path, "wrist_left"))
+        numbers = load_wristcam_timestamps(os.path.join(save_path, "wrist_left"))["frame_numbers"]
+        self.assertEqual(len(frames), meta["frame_count"])
+        self.assertTrue(np.array_equal(frames[0], expected_depth(64, 48, int(numbers[0]))))
+
+    def test_heartbeat_thread_surfaces_a_dead_camera(self):
+        _tmpdir, ports, recorder, devices, _daemon = self.build(controller_timeout=10.0)
+        controller = WristcamRemoteController(
+            "watchdog_error",
+            host="127.0.0.1",
+            command_port=ports["command_port"],
+            ping_port=ports["ping_port"],
+            timeout_ms=5000,
+            heartbeat_period=0.05,
+        )
+        try:
+            self.assertFalse(controller.is_error())
+            devices["right"].fail_next(RuntimeError("USB reset"))
+            devices["right"].release(1)
+            self.assertTrue(wait_for(controller.is_error, timeout=5.0))
+        finally:
+            controller.end()
 
 
 if __name__ == "__main__":

@@ -314,11 +314,23 @@ Verbs accepted by the agent: `register`, `prepare`, `start`, `stop`, `snapshot`,
 `validate`, `abort`, `heartbeat`, `status`, `reload`, `end`. `prepare` creates
 the directories and arms the writers; `start` flips them on and only replies once
 both pipelines are streaming, which is the barrier the main PC waits on before
-enabling the UTG trigger for the FLIR array.
+enabling the UTG trigger for the FLIR array. `validate` demands a **new** frame
+from each camera, not merely a cached one, so it genuinely proves the streams are
+live.
 
-If the controller stops talking for more than 5 s the agent stops the recording
-and releases the lock by itself, so a crashed main PC cannot leave the cameras
-locked.
+### Keeping the lock warm
+
+The agent releases a controller that has been silent for `controller_timeout`
+(default **15 s**), stopping and flushing the episode with it, so a crashed main
+PC cannot leave the cameras locked forever. A normal episode sends no commands
+at all between `start` and `stop`, so `WristcamRemoteController` runs a
+background heartbeat at 1 Hz to stay inside that window — it is started
+automatically on construction. Two consequences:
+
+* If you drive the agent with your own client, **you must heartbeat**, or raise
+  `--controller-timeout` past your longest episode.
+* The heartbeat is also the error channel: a camera that dies mid-episode flips
+  `controller.is_error()` within a second, without the caller polling anything.
 
 ---
 
@@ -480,7 +492,8 @@ machines — always align on `timestamps_host`.
 | `dropped_frames` grows steadily | USB3 bandwidth shared between the two cameras | move one camera to another controller (`lsusb -t`), or drop to 640×480 / 15 fps |
 | `achieved_fps` low, `dropped_frames` 0 | the NUC cannot encode fast enough | use `--depth-format npy` (no PNG compression), leave `--transcode-h264` off |
 | A camera dies mid-episode | USB reset | the partner keeps recording; the failure lands in `wristcam_session.json["errors"]` and `is_error()` / `heartbeat` report it. Re-arm with the `reload` verb |
-| `locked by <controller>` | a previous controller never called `end` | wait 5 s for the command-socket timeout to release it, or restart the unit |
+| `locked by <controller>` | a previous controller never called `end` | wait `--controller-timeout` (15 s) for the watchdog to release it, or restart the unit |
+| The episode stops on its own after ~15 s | your client does not heartbeat | use `WristcamRemoteController` (heartbeats at 1 Hz) or raise `--controller-timeout` |
 | Episode aligns badly against the FLIR array | NTP drift between NUC and main PC | §9 step 1; re-check `chronyc tracking` on both |
 
 ---
