@@ -424,7 +424,7 @@ def test_pose_command_limiter_rejects_rotation_jump():
     assert np.allclose(limiter.last_sent_pose, np.eye(4))
 
 
-def test_vive_bimanual_uses_right_xarm_wrist_rotation_for_both_sides():
+def test_vive_bimanual_uses_per_side_xarm_wrist_rotation():
     retargetor = Retargetor(
         arm_name="xarm",
         hand_side="Bimanual",
@@ -439,11 +439,36 @@ def test_vive_bimanual_uses_right_xarm_wrist_rotation_for_both_sides():
         retargetor.device2wrist["Right"],
         DEVICE2WRIST["xarm_vive_Right"],
     )
-    np.testing.assert_array_equal(
-        DEVICE2WRIST["xarm_vive_Left"],
-        DEVICE2WRIST["xarm_Right"],
-    )
+    # The VIVE right entry is the same as the XSens right entry...
     np.testing.assert_array_equal(
         DEVICE2WRIST["xarm_vive_Right"],
         DEVICE2WRIST["xarm_Right"],
     )
+    # ...but the left entry is NOT the right entry. It is the deliberately
+    # improper (det = -1) mirror of it, which encodes the left hand's chirality
+    # flip. Negating row 2 flips how the device palm-normal axis maps onto the
+    # robot wrist.
+    np.testing.assert_array_equal(
+        DEVICE2WRIST["xarm_vive_Left"][:3, :3],
+        np.diag([1.0, 1.0, -1.0]) @ DEVICE2WRIST["xarm_vive_Right"][:3, :3],
+    )
+    assert np.linalg.det(DEVICE2WRIST["xarm_vive_Right"][:3, :3]) == pytest.approx(1.0)
+    assert np.linalg.det(DEVICE2WRIST["xarm_vive_Left"][:3, :3]) == pytest.approx(-1.0)
+
+    # The invariant that actually matters: whatever the determinant of the
+    # entry, the conjugation D2W.T @ R @ D2W maps SO(3) -> SO(3), so the
+    # commanded robot rotation is always a proper rotation.
+    rng = np.random.default_rng(0)
+    for side in ("Left", "Right"):
+        device2wrist = retargetor.device2wrist[side][:3, :3]
+        for _ in range(8):
+            rotation = np.linalg.qr(rng.standard_normal((3, 3)))[0]
+            if np.linalg.det(rotation) < 0.0:
+                rotation[:, 0] *= -1.0
+            commanded = device2wrist.T @ rotation @ device2wrist
+            assert np.linalg.det(commanded) == pytest.approx(1.0)
+            np.testing.assert_allclose(
+                commanded.T @ commanded,
+                np.eye(3),
+                atol=1e-12,
+            )
