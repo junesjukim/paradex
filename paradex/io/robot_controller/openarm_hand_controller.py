@@ -355,15 +355,18 @@ class OpenArmHandController:
 
     def _normalize_action(self, action):
         values = np.asarray(action, dtype=np.float64).reshape(-1)
+        if not np.all(np.isfinite(values)):
+            raise ValueError("action contains non-finite values")
         if values.shape[0] == len(MODEL_JOINTS):
-            values = contract_rh56f1(values)
+            # A 12-vector can only have come from expand_rh56f1(), so it is
+            # already in MODEL_JOINTS order.  input_order describes the *6*-value
+            # form and must not be applied to it.
+            return contract_rh56f1(values)
         if values.shape[0] != len(ACTUATED_JOINTS):
             raise ValueError(
                 f"action must have {len(ACTUATED_JOINTS)} or {len(MODEL_JOINTS)} "
                 f"values, got {values.shape[0]}"
             )
-        if not np.all(np.isfinite(values)):
-            raise ValueError("action contains non-finite values")
         return command_from_q6(
             values, input_order=self.input_order, output_order=COMMAND_ORDER
         )

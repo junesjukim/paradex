@@ -545,8 +545,10 @@ def test_controller_topics_are_configurable():
         controller.end()
 
 
-def test_controller_accepts_a_twelve_vector():
-    controller, backend = make_controller("right")
+@pytest.mark.parametrize("input_order", [COMMAND_ORDER, LEGACY_XSENS_ORDER])
+def test_controller_accepts_a_twelve_vector(input_order):
+    """A 12-vector is always in MODEL_JOINTS order, whatever input_order says."""
+    controller, backend = make_controller("right", input_order=input_order)
     try:
         q6 = np.array([0.5, 0.2, 0.3, 0.4, 0.5, 0.6])
         controller.move(expand_rh56f1(q6))
