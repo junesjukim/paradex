@@ -1,3 +1,4 @@
+import inspect
 import os
 import time
 import glob
@@ -25,10 +26,162 @@ _VIVE_ROTATION_MARGIN_DEG = 1.5
 _VIVE_MAX_COMMAND_DT_S = 0.05
 
 
+# Arm controller names that all share the OpenArm kinematic family. They differ
+# only in which hardware/URDF revision ``get_arm`` builds; every retargeting
+# frame (DEVICE2WRIST / DEVICE2GLOBAL) is registered under the family name.
+_OPENARM_ARM_NAMES = ("openarm", "openarm_v10")
+
+_SESSION_EVENT_KEYS = ("save", "stop", "exit")
+
+
 def _normalize_optional_name(name):
     if name is not None and isinstance(name, str) and name.strip().lower() in ("", "none", "null"):
         return None
     return name
+
+
+def _arm_family(arm_name):
+    """Collapse a concrete arm controller name onto its retargeting family.
+
+    ``openarm`` and ``openarm_v10`` are two builds of the same robot, so both
+    retarget through the ``openarm`` coordinate frames. Every other name is
+    returned unchanged.
+    """
+    if arm_name is None:
+        return None
+    if arm_name in _OPENARM_ARM_NAMES or str(arm_name).startswith("openarm"):
+        return "openarm"
+    return arm_name
+
+
+class _AnyEvent:
+    """Read/write fan-out over several ``threading.Event``-like objects.
+
+    ``is_set()`` is an OR across every member, so a session driven by both the
+    keyboard and an external episode manager reacts to whichever fires first.
+    ``set()`` / ``clear()`` fan out to all of them so the caller can reset the
+    whole group through one handle.
+    """
+
+    def __init__(self, events):
+        self._events = tuple(events)
+
+    def is_set(self):
+        return any(event.is_set() for event in self._events)
+
+    def set(self):
+        for event in self._events:
+            event.set()
+
+    def clear(self):
+        for event in self._events:
+            event.clear()
+
+
+def _merge_session_events(primary, secondary):
+    """Union two ``{"save"/"stop"/"exit": Event}`` maps into one."""
+    merged = {}
+    for key in _SESSION_EVENT_KEYS:
+        members = [
+            source[key]
+            for source in (primary, secondary)
+            if source is not None and key in source
+        ]
+        if not members:
+            continue
+        merged[key] = members[0] if len(members) == 1 else _AnyEvent(members)
+    return merged
+
+
+def _resolve_session_control(controller):
+    """Adapt an external episode manager onto the teleop loop's own machinery.
+
+    The object is duck-typed rather than imported so that
+    ``paradex.dataset_acqusition.episode`` (and the Lichtblick bridge behind it)
+    can land independently. It must supply at least one of:
+
+    * ``events`` attribute / ``get_events()`` returning a mapping with any of
+      ``save`` / ``stop`` / ``exit`` -> objects exposing ``is_set()``. These are
+      merged into ``session_events``.
+    * ``poll`` / ``update`` / ``__call__`` taking either no argument or the
+      ``CaptureSession``. It is invoked once per teleop tick through the same
+      guarded path as ``loop_callback``.
+
+    Returns
+    -------
+    (events, poll) : (dict or None, callable or None)
+    """
+    events = getattr(controller, "events", None)
+    if events is None and hasattr(controller, "get_events"):
+        events = controller.get_events()
+    if events is not None and not hasattr(events, "__getitem__"):
+        raise TypeError(
+            "episode_manager.events must be a mapping of "
+            f"{list(_SESSION_EVENT_KEYS)} to threading.Event-like objects, got "
+            f"{type(events).__name__}."
+        )
+
+    poll = None
+    for attribute in ("poll", "update"):
+        candidate = getattr(controller, attribute, None)
+        if callable(candidate):
+            poll = candidate
+            break
+    if poll is None and callable(controller):
+        poll = controller
+
+    if events is None and poll is None:
+        raise TypeError(
+            "episode_manager/session_control must expose an 'events' mapping "
+            "(or get_events()) and/or a poll()/update()/__call__ hook; "
+            f"{type(controller).__name__} has neither. This is the seam for "
+            "paradex.dataset_acqusition.episode (episode/session state unit) "
+            "and paradex.io.teleop.lichtblick_bridge (GUI unit)."
+        )
+
+    if poll is not None:
+        poll = _bind_zero_or_one_arg(poll)
+    return events, poll
+
+
+def _bind_zero_or_one_arg(func):
+    """Return ``f(session)`` regardless of whether ``func`` takes the session.
+
+    The arity is resolved once, up front, instead of per tick.
+    """
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return func
+    positional = [
+        parameter
+        for parameter in parameters.values()
+        if parameter.kind
+        in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+        and parameter.default is parameter.empty
+    ]
+    takes_var_positional = any(
+        parameter.kind is parameter.VAR_POSITIONAL
+        for parameter in parameters.values()
+    )
+    if positional or takes_var_positional:
+        return func
+    return lambda _session: func()
+
+
+def _chain_loop_callbacks(*callbacks):
+    """Compose the user callback and the episode-manager poll into one hook."""
+    active = [callback for callback in callbacks if callback is not None]
+    if not active:
+        return None
+    if len(active) == 1:
+        return active[0]
+
+    def _chained(session):
+        for callback in active:
+            callback(session)
+
+    return _chained
 
 
 class _PoseCommandLimiter:
@@ -107,6 +260,8 @@ class CaptureSession():
         arm_kwargs=None,
         hand_kwargs=None,
         camera_pc_list=None,
+        camera_rig=None,
+        controllers=None,
         timestamp=True,
         hand_scale=1.0,
         human_tactile=False,
@@ -117,10 +272,40 @@ class CaptureSession():
         human_tactile_plot_refresh_interval=0.02,
         human_tactile_plot_max_samples=200,
     ):
+        """Build the requested devices.
+
+        Parameters
+        ----------
+        camera_rig : object or None
+            Optional secondary camera rig (e.g. the ZED/RealSense teleop rig)
+            satisfying the repo device contract: ``start(save_path)``, ``stop()``,
+            ``end()``, ``get_data()``, ``is_error()``. It runs *alongside* the
+            FLIR ``remote_camera_controller`` path, never instead of it: the rig
+            is armed before the UTG trigger fires and torn down after the FLIR
+            cameras. When ``None`` the session behaves exactly as before.
+        controllers : dict or None
+            Pre-built device objects that bypass the ``get_arm``/``get_hand``
+            factories and the teleop receiver import. Recognised keys: ``arm``,
+            ``arm_left``, ``arm_right``, ``hand``, ``hand_left``, ``hand_right``,
+            ``teleop_device``. Used by simulation and tests so a session can run
+            without hardware; ``teleop=`` still selects the retargeting frames
+            and the VIVE pose limiter.
+        """
         arm = _normalize_optional_name(arm)
         hand = _normalize_optional_name(hand)
         hand_left = _normalize_optional_name(hand_left)
         hand_right = _normalize_optional_name(hand_right)
+
+        controllers = {} if controllers is None else dict(controllers)
+        unknown_controllers = set(controllers) - {
+            "arm", "arm_left", "arm_right",
+            "hand", "hand_left", "hand_right",
+            "teleop_device",
+        }
+        if unknown_controllers:
+            raise ValueError(
+                f"Unknown controllers keys: {sorted(unknown_controllers)}"
+            )
 
         if teleop == "vive" and hand_side not in ("right", "bimanual"):
             raise ValueError(
@@ -149,7 +334,8 @@ class CaptureSession():
             self.timestamp_monitor = None
             self.sync_generator = None
 
-     
+        self.camera_rig = camera_rig
+
 
         if hand_side not in ["right", "left", "bimanual"]:
             raise ValueError("Not supported hand side")
@@ -178,11 +364,11 @@ class CaptureSession():
                 right_kwargs = arm_kwargs.pop("right", arm_kwargs.copy())
                 left_kwargs.setdefault("namespace", "left")
                 right_kwargs.setdefault("namespace", "right")
-                self.arm_right = get_arm(arm, **right_kwargs)
-                self.arm_left = get_arm(arm, **left_kwargs)
+                self.arm_right = self._build_arm(arm, controllers, "arm_right", right_kwargs)
+                self.arm_left = self._build_arm(arm, controllers, "arm_left", left_kwargs)
             else:
-                self.arm = get_arm(arm, **arm_kwargs)
-        
+                self.arm = self._build_arm(arm, controllers, "arm", arm_kwargs)
+
         self.hand = None
         self.hand_left = None
         self.hand_right = None
@@ -191,7 +377,20 @@ class CaptureSession():
         self.hand_name_right = None
         hand_kwargs = {} if hand_kwargs is None else dict(hand_kwargs)
 
-        if self.hand_side == "Bimanual":
+        if controllers.keys() & {"hand", "hand_left", "hand_right"}:
+            # Injected hands bypass get_hand entirely, but the *names* still
+            # select the retargeting maps, so mirror how the factory branches
+            # assign them (bimanual sets the per-side names, unimanual sets the
+            # shared one).
+            self.hand = controllers.get("hand")
+            self.hand_left = controllers.get("hand_left")
+            self.hand_right = controllers.get("hand_right")
+            if self.hand_side == "Bimanual":
+                self.hand_name_left = hand_left if hand_left is not None else hand
+                self.hand_name_right = hand_right if hand_right is not None else hand
+            else:
+                self.hand_name = hand
+        elif self.hand_side == "Bimanual":
             left_name = hand_left if hand_left is not None else hand
             right_name = hand_right if hand_right is not None else hand
             shared_hand_kwargs = {
@@ -239,9 +438,12 @@ class CaptureSession():
         
 
             
+        self.retargetor = None
+        self.state_extractor = None
         if teleop is not None:
-            if teleop == "xsens":
-                # if arm == "openarm":
+            if "teleop_device" in controllers:
+                self.teleop_device = controllers["teleop_device"]
+            elif teleop == "xsens":
                 from paradex.io.teleop.xsens.receiver import XSensReceiver
                 self.teleop_device = XSensReceiver(**network_info["xsens"]["param"])
             elif teleop == "vive":
@@ -253,9 +455,14 @@ class CaptureSession():
             # elif teleop == "occulus":
             #     from paradex.io.teleop.oculus.receiver import OculusReceiver
             #     self.teleop_device = OculusReceiver()
-            if arm != 'openarm':
+
+            # Every arm — OpenArm included — retargets through the same
+            # Retargetor. OpenArm used to be skipped here, which left
+            # self.retargetor undefined and made teleop() raise AttributeError.
+            retarget_arm_name = _arm_family(arm)
+            try:
                 self.retargetor = Retargetor(
-                    arm_name=arm,
+                    arm_name=retarget_arm_name,
                     hand_name=hand,
                     hand_side=self.hand_side,
                     hand_name_left=self.hand_name_left,
@@ -263,7 +470,27 @@ class CaptureSession():
                     hand_scale=hand_scale,
                     teleop_name=teleop,
                 )
-                self.state_extractor = HandStateExtractor()
+            except (ValueError, KeyError) as exc:
+                wrist_prefix = (
+                    f"{retarget_arm_name}_vive"
+                    if teleop == "vive"
+                    else str(retarget_arm_name)
+                )
+                raise RuntimeError(
+                    f"Cannot build a Retargetor for arm={arm!r} "
+                    f"(retargeting family {retarget_arm_name!r}), "
+                    f"hand={hand!r}, hand_side={self.hand_side!r}, "
+                    f"teleop={teleop!r}: {exc!r}. "
+                    "The retargeting frames for this arm/hand are not "
+                    "registered yet: paradex.retargetor.unimanual.Retargetor "
+                    f"must accept arm_name={retarget_arm_name!r} and "
+                    "paradex.transforms.coordinate must define "
+                    f"DEVICE2GLOBAL[{retarget_arm_name!r}] plus "
+                    f"DEVICE2WRIST['{wrist_prefix}_Left'] / "
+                    f"DEVICE2WRIST['{wrist_prefix}_Right'] "
+                    "(coordinate/retargeting unit)."
+                ) from exc
+            self.state_extractor = HandStateExtractor()
 
         else:
             self.teleop_device = None
@@ -284,7 +511,48 @@ class CaptureSession():
         self._camera_capture_started = False
         self._timestamp_monitor_started = False
         self._sync_generator_started = False
-            
+        self._camera_rig_started = False
+
+    @staticmethod
+    def _build_arm(arm_name, controllers, controller_key, kwargs):
+        """Resolve one arm controller, preferring an injected instance.
+
+        ``get_arm`` returns ``None`` for names it does not know, which used to
+        surface much later as an ``AttributeError`` on ``self.arm.move``. Turn
+        that into an actionable failure at construction time instead.
+        """
+        if controller_key in controllers:
+            return controllers[controller_key]
+        controller = get_arm(arm_name, **kwargs)
+        if controller is None:
+            raise RuntimeError(
+                f"get_arm({arm_name!r}) returned None: no controller is "
+                "registered for that arm in "
+                "paradex/io/robot_controller/__init__.py (arm controller "
+                f"unit). Known names there today: 'xarm', 'xarm_ik', "
+                f"'openarm'. Pass controllers={{'{controller_key}': <obj>}} to "
+                "inject a controller instead."
+            )
+        return controller
+
+    def _start_camera_rig(self, save_path):
+        """Arm the optional secondary camera rig before the sync trigger."""
+        if self.camera_rig is None:
+            return
+        self.camera_rig.start(
+            os.path.join(shared_dir, save_path, "raw", "camera_rig")
+        )
+        self._camera_rig_started = True
+
+    def _stop_camera_rig(self):
+        """Stop the optional camera rig; safe to call when it never started."""
+        if self.camera_rig is None or not self._camera_rig_started:
+            return
+        try:
+            self.camera_rig.stop()
+        finally:
+            self._camera_rig_started = False
+
     def start(self, save_path): # Start recording on all sensors
         print("Starting new capture session, saving to:", save_path)
         self.save_path = save_path
@@ -312,38 +580,48 @@ class CaptureSession():
             self.state_hist = []
             self.state_time = []
 
-        if self.camera is not None:
-            try:
-                # Preserve the original Paradex synchronization contract:
-                # every camera is configured, armed and acquiring before the
-                # first UTG edge is emitted.
-                self.camera.start("video", True, os.path.join(save_path, "raw"))
-                self._camera_capture_started = True
-                if self.timestamp_monitor is not None:
-                    self.timestamp_monitor.start(os.path.join(shared_dir, save_path, "raw", "timestamps"))
-                    self._timestamp_monitor_started = True
-                self.sync_generator.start(fps=30)
-                self._sync_generator_started = True
-                self.camera.validate(timeout=10.0)
-            except Exception:
+        # The optional camera rig is another trigger consumer, so it is armed
+        # before the UTG generator fires and torn down after the FLIR cameras
+        # (reverse of start order). When camera_rig is None every statement
+        # below reduces to the pre-existing FLIR-only path.
+        try:
+            self._start_camera_rig(save_path)
+
+            if self.camera is not None:
                 try:
-                    # Freeze the shared frame boundary before tearing down any
-                    # receiver. Direct Aravis streams do not need trigger
-                    # pulses for EOS/finalization.
-                    if self._sync_generator_started:
-                        self.sync_generator.stop()
-                        self._sync_generator_started = False
+                    # Preserve the original Paradex synchronization contract:
+                    # every camera is configured, armed and acquiring before the
+                    # first UTG edge is emitted.
+                    self.camera.start("video", True, os.path.join(save_path, "raw"))
+                    self._camera_capture_started = True
+                    if self.timestamp_monitor is not None:
+                        self.timestamp_monitor.start(os.path.join(shared_dir, save_path, "raw", "timestamps"))
+                        self._timestamp_monitor_started = True
+                    self.sync_generator.start(fps=30)
+                    self._sync_generator_started = True
+                    self.camera.validate(timeout=10.0)
+                except Exception:
                     try:
-                        if self._timestamp_monitor_started and self.timestamp_monitor is not None:
-                            self.timestamp_monitor.stop()
-                            self._timestamp_monitor_started = False
+                        # Freeze the shared frame boundary before tearing down any
+                        # receiver. Direct Aravis streams do not need trigger
+                        # pulses for EOS/finalization.
+                        if self._sync_generator_started:
+                            self.sync_generator.stop()
+                            self._sync_generator_started = False
+                        try:
+                            if self._timestamp_monitor_started and self.timestamp_monitor is not None:
+                                self.timestamp_monitor.stop()
+                                self._timestamp_monitor_started = False
+                        finally:
+                            if self._camera_capture_started:
+                                self.camera.stop()
                     finally:
-                        if self._camera_capture_started:
-                            self.camera.stop()
-                finally:
-                    self._camera_capture_started = False
-                raise
-        
+                        self._camera_capture_started = False
+                    raise
+        except Exception:
+            self._stop_camera_rig()
+            raise
+
         if self.realsense is not None:
             self.realsense.start(
                 save_path=os.path.join(shared_dir, save_path, "depth_cam"),
@@ -376,36 +654,41 @@ class CaptureSession():
             np.save(os.path.join(shared_dir, self.save_path, "raw", "state", "state_hist.npy"), np.array(self.state_hist))
             np.save(os.path.join(shared_dir, self.save_path, "raw", "state", "state_time.npy"), np.array(self.state_time))
 
-        if self.camera is not None:
-            try:
-                if self._camera_capture_started:
-                    print("Stopping camera and saving calibration data...")
-                    # UTG is the shared clock. Stop it first so every camera
-                    # sees the same final trigger edge. The old aravissrc path
-                    # needed pulses during teardown; the direct Aravis/appsrc
-                    # backend does not.
+        try:
+            if self.camera is not None:
+                try:
+                    if self._camera_capture_started:
+                        print("Stopping camera and saving calibration data...")
+                        # UTG is the shared clock. Stop it first so every camera
+                        # sees the same final trigger edge. The old aravissrc path
+                        # needed pulses during teardown; the direct Aravis/appsrc
+                        # backend does not.
+                        if self._sync_generator_started:
+                            self.sync_generator.stop()
+                            self._sync_generator_started = False
+                        try:
+                            if self._timestamp_monitor_started and self.timestamp_monitor is not None:
+                                self.timestamp_monitor.stop()
+                                self._timestamp_monitor_started = False
+                        finally:
+                            self.camera.stop()
+                            self._camera_capture_started = False
+                        print("Camera stopped.")
+
+                        save_current_camparam(os.path.join(shared_dir, self.save_path))
+                        if self.arm is not None or self.arm_left is not None or self.arm_right is not None:
+                            if self.arm_name == "xarm":
+                                save_current_C2R(os.path.join(shared_dir, self.save_path))
+                            elif _arm_family(self.arm_name) == "openarm":
+                                save_current_C2R(os.path.join(shared_dir, self.save_path), arm="openarm")
+                finally:
                     if self._sync_generator_started:
                         self.sync_generator.stop()
                         self._sync_generator_started = False
-                    try:
-                        if self._timestamp_monitor_started and self.timestamp_monitor is not None:
-                            self.timestamp_monitor.stop()
-                            self._timestamp_monitor_started = False
-                    finally:
-                        self.camera.stop()
-                        self._camera_capture_started = False
-                    print("Camera stopped.")
-
-                    save_current_camparam(os.path.join(shared_dir, self.save_path))
-                    if self.arm is not None or self.arm_left is not None or self.arm_right is not None:
-                        if self.arm_name == "xarm":
-                            save_current_C2R(os.path.join(shared_dir, self.save_path))
-                        elif self.arm_name == "openarm":
-                            save_current_C2R(os.path.join(shared_dir, self.save_path), arm="openarm")
-            finally:
-                if self._sync_generator_started:
-                    self.sync_generator.stop()
-                    self._sync_generator_started = False
+        finally:
+            # Reverse of start order: the rig was armed before the FLIR
+            # cameras, so it is released after them.
+            self._stop_camera_rig()
 
         if self.realsense is not None:
             self.realsense.stop()
@@ -428,11 +711,15 @@ class CaptureSession():
         if self.teleop_device is not None:
             self.teleop_device.end()
         
-        if self.camera is not None:
-            self.camera.end()
-            if self.timestamp_monitor is not None:
-                self.timestamp_monitor.end()
-            self.sync_generator.end()
+        try:
+            if self.camera is not None:
+                self.camera.end()
+                if self.timestamp_monitor is not None:
+                    self.timestamp_monitor.end()
+                self.sync_generator.end()
+        finally:
+            if self.camera_rig is not None:
+                self.camera_rig.end()
         if self.realsense is not None:
             self.realsense.end()
         if self.human_tactile is not None:
@@ -444,16 +731,97 @@ class CaptureSession():
         state_policy="gesture_control",
         loop_callback=None,
         bimanual_state_provider=None,
+        episode_manager=None,
+        session_control=None,
+        loop_hz=None,
     ):
+        """Run the blocking retarget loop until the operator stops or exits.
+
+        Parameters
+        ----------
+        episode_manager, session_control : object or None
+            Aliases for the same optional external driver (episode/session
+            state unit, Lichtblick GUI bridge). Its ``events`` mapping is merged
+            into ``session_events`` and its ``poll``/``update``/``__call__`` hook
+            is chained onto ``loop_callback``, so external start/pause/resume/
+            success/fail/discard rides the *existing* control machinery rather
+            than a parallel one. See :func:`_resolve_session_control`.
+        loop_hz : float or None
+            ``None`` (default) keeps the historical unconditional, additive
+            ``time.sleep(0.01)`` at the bottom of the loop — real rate lands
+            around 80-95 Hz because the tick's own work adds to the sleep. Set a
+            number to switch to ``perf_counter`` deadline pacing that subtracts
+            the tick's work and holds the requested rate. This never touches the
+            arm command path: no filtering, smoothing, interpolation or scaling
+            is added either way.
+
+        Returns
+        -------
+        str
+            ``"start"``, ``"stop"`` or ``"exit"``.
+        """
         if self.teleop_device is None:
             raise ValueError("No teleop device initialized.")
         if state_policy not in ["gesture_control", "keyboard_control"]:
             raise ValueError(f"Unknown state_policy: {state_policy}")
         if bimanual_state_provider is not None and self.hand_side != "Bimanual":
             raise ValueError("bimanual_state_provider requires hand_side='bimanual'.")
+        if episode_manager is not None and session_control is not None:
+            raise ValueError(
+                "episode_manager= and session_control= are aliases; pass only one."
+            )
+        if loop_hz is not None and not (np.isfinite(loop_hz) and loop_hz > 0.0):
+            raise ValueError(f"loop_hz must be a positive finite number, got {loop_hz}")
+        if self.retargetor is None:
+            raise ValueError(
+                "No retargetor initialized. Build the session with teleop= set."
+            )
 
         if session_events is None:
             session_events = self.events
+
+        controller = episode_manager if episode_manager is not None else session_control
+        if controller is not None:
+            control_events, control_poll = _resolve_session_control(controller)
+            if control_events is not None:
+                session_events = (
+                    dict(control_events)
+                    if session_events is None
+                    else _merge_session_events(session_events, control_events)
+                )
+            loop_callback = _chain_loop_callbacks(loop_callback, control_poll)
+
+        # A raising loop_callback used to be dropped for the rest of the
+        # session, which silently kills the GUI control channel. Keep calling it
+        # and rate-limit the complaint instead.
+        loop_callback_failures = [0]
+
+        def run_loop_callback():
+            if loop_callback is None:
+                return
+            try:
+                loop_callback(self)
+            except Exception as exc:
+                loop_callback_failures[0] += 1
+                count = loop_callback_failures[0]
+                if count == 1 or count % 100 == 0:
+                    print(f"teleop loop_callback failed ({count}x): {exc!r}")
+
+        loop_period = None if loop_hz is None else 1.0 / float(loop_hz)
+        next_deadline = time.perf_counter()
+
+        def pace():
+            nonlocal next_deadline
+            if loop_period is None:
+                time.sleep(0.01)
+                return
+            next_deadline += loop_period
+            remaining = next_deadline - time.perf_counter()
+            if remaining > 0.0:
+                time.sleep(remaining)
+            else:
+                # Fell behind: drop the backlog instead of sprinting to catch up.
+                next_deadline = time.perf_counter()
 
         chime.warning(sync=True)
         exit_counter = 0
@@ -526,13 +894,13 @@ class CaptureSession():
                         if self.save_path is not None and session_events["stop"].is_set():
                             chime.info(sync=True)
                             return "stop"
-                    time.sleep(0.01)
+                    pace()
                     continue
 
                 if hasattr(self.teleop_device, "get_state"):
                     state = self.teleop_device.get_state()
                     if state is None:
-                        time.sleep(0.01)
+                        pace()
                         continue
                 else:
                     state = self.state_extractor.get_state(
@@ -543,13 +911,8 @@ class CaptureSession():
                     self.state_hist.append(state)
                     self.state_time.append(time.time())
 
-                if loop_callback is not None:
-                    try:
-                        loop_callback(self)
-                    except Exception as exc:
-                        print(f"teleop loop_callback failed: {exc}")
-                        loop_callback = None
-                    
+                run_loop_callback()
+
                 if state == 0:
                     wrist_pose, hand_action = self.retargetor.get_action(data)
                     if self.hand is not None:
@@ -600,7 +963,7 @@ class CaptureSession():
                         if self.save_path is not None and session_events["stop"].is_set():
                             chime.info(sync=True)
                             return "stop"
-                    time.sleep(0.01)
+                    pace()
                     continue
 
                 state = 0 if bimanual_state_provider is None else bimanual_state_provider()
@@ -611,12 +974,7 @@ class CaptureSession():
                     self.state_hist.append(state)
                     self.state_time.append(time.time())
 
-                if loop_callback is not None:
-                    try:
-                        loop_callback(self)
-                    except Exception as exc:
-                        print(f"teleop loop_callback failed: {exc}")
-                        loop_callback = None
+                run_loop_callback()
 
                 if state == 0:
                     wrist_pose_left, wrist_pose_right, hand_action_left, hand_action_right = self.retargetor.get_action(data)
@@ -651,9 +1009,9 @@ class CaptureSession():
             #         return "stop"
             #     if self.events["exit"].is_set():
             #         return "exit"
-            time.sleep(0.01)
-        
-    
+            pace()
+
+
     def move(self, action_dict):
         if "arm" in action_dict and self.arm is not None:
             self.arm.move(action_dict["arm"])
