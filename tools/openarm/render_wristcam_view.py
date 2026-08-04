@@ -304,12 +304,27 @@ def demo_trajectory(n_frames: int) -> List[Dict[str, float]]:
     return frames
 
 
-def load_trajectory(path: str, urdf_path: Optional[str]) -> List[np.ndarray]:
+def load_trajectory(path: str, urdf_path: Optional[str]) -> List[Dict[str, float]]:
+    """Load a ``(T, N)`` joint trajectory as a list of ``{joint_name: value}``.
+
+    ``N`` may be 14, 16 or ``model.nq`` -- see
+    :func:`paradex.robot.openarm.wristcam.resolve_qpos`.
+
+    The mimic law is applied here even for a full-width vector, which
+    ``resolve_qpos`` deliberately trusts verbatim. MuJoCo ignores ``<mimic>``
+    entirely, so an uncorrected full-width vector renders a physically
+    impossible hand; for a tool whose whole job is to show what the camera sees,
+    that is worse than overriding the caller.
+    """
     arr = np.load(path)
     arr = np.atleast_2d(np.asarray(arr, dtype=np.float64))
     if arr.ndim != 2:
         raise ValueError(f"{path}: expected a (T, N) array, got shape {arr.shape}")
-    return [wc.resolve_qpos(row, urdf_path=urdf_path) for row in arr]
+    out = []
+    for row in arr:
+        q = wc.resolve_qpos(row, urdf_path=urdf_path)
+        out.append(wc.apply_mimic_joints(pin_vector_to_named(q, urdf_path)))
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -521,8 +536,7 @@ def run(args) -> int:
 
     # ---- trajectory --------------------------------------------------------
     if args.traj:
-        qvecs = load_trajectory(args.traj, urdf_path)
-        qmaps = [pin_vector_to_named(q, urdf_path) for q in qvecs]
+        qmaps = load_trajectory(args.traj, urdf_path)
         print(f"[u14] trajectory  : {args.traj}  ({len(qmaps)} frames)")
     else:
         qmaps = demo_trajectory(args.frames)
