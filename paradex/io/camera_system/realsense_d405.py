@@ -630,6 +630,7 @@ class _WristCamera(object):
         self._last_session_stats = None
         self._frames_seen = 0
         self._timeouts = 0
+        self._consecutive_timeouts = 0
         self._thread = None
 
     # -- lifecycle ---------------------------------------------------------------
@@ -698,16 +699,29 @@ class _WristCamera(object):
                 return
             if bundle is None:
                 self._timeouts += 1
-                if not self.ready_event.is_set() and self._timeouts >= self.config["startup_timeout_strikes"]:
+                self._consecutive_timeouts += 1
+                if not self.ready_event.is_set():
+                    if self._consecutive_timeouts >= self.config["startup_timeout_strikes"]:
+                        self._fail(
+                            "no frames within {} x {} ms of opening".format(
+                                self.config["startup_timeout_strikes"], timeout_ms
+                            )
+                        )
+                        self.startup_event.set()
+                        return
+                elif self._consecutive_timeouts >= self.config["stall_strikes"]:
+                    # A USB brownout can stop delivery without ever raising.  Left
+                    # unflagged that silently truncates the episode, so treat a
+                    # long silence on a camera that *was* streaming as a failure.
                     self._fail(
-                        "no frames within {} x {} ms of opening".format(
-                            self.config["startup_timeout_strikes"], timeout_ms
+                        "stopped delivering frames for {:.1f}s".format(
+                            self._consecutive_timeouts * timeout_ms / 1000.0
                         )
                     )
-                    self.startup_event.set()
                     return
                 continue
 
+            self._consecutive_timeouts = 0
             self._frames_seen += 1
             self.timestamp_domain = bundle.timestamp_domain
             with self._frame_lock:
@@ -926,6 +940,7 @@ class RealsenseD405Recorder(object):
         transcode_h264=False,
         frame_timeout_ms=2000,
         startup_timeout=15.0,
+        stall_timeout=3.0,
         join_timeout=5.0,
         require_all=True,
         dir_template="wrist_{role}",
@@ -942,7 +957,9 @@ class RealsenseD405Recorder(object):
         self.dir_template = dir_template
         self.startup_timeout = float(startup_timeout)
 
-        strikes = max(1, int(round(self.startup_timeout / max(0.001, frame_timeout_ms / 1000.0))))
+        frame_timeout_s = max(0.001, frame_timeout_ms / 1000.0)
+        strikes = max(1, int(round(self.startup_timeout / frame_timeout_s)))
+        stall_strikes = max(1, int(round(float(stall_timeout) / frame_timeout_s)))
         self.config = {
             "color_size": tuple(color_size),
             "depth_size": tuple(depth_size),
@@ -953,6 +970,7 @@ class RealsenseD405Recorder(object):
             "transcode_h264": bool(transcode_h264),
             "frame_timeout_ms": int(frame_timeout_ms),
             "startup_timeout_strikes": strikes,
+            "stall_strikes": stall_strikes,
             "join_timeout": float(join_timeout),
         }
 
@@ -1364,11 +1382,16 @@ class WristcamRemoteController(object):
 
     Usage (unit 12's rig manager)::
 
-        wc = WristcamRemoteController("openarm_teleop", host="10.10.0.1")
+        # host defaults to $PARADEX_WRISTCAM_HOST; see docs/wristcam_nuc_deployment.md
+        wc = WristcamRemoteController("openarm_teleop", host=nuc_ip)
         wc.start(save_path)       # prepare + activate, returns after the barrier
         ...
         wc.stop()
         wc.end()
+
+    Construction registers with the agent and starts a 1 Hz heartbeat, which
+    keeps the controller lock alive across a long silent episode and latches
+    :meth:`is_error` if a camera dies mid-run.
     """
 
     def __init__(

@@ -290,7 +290,8 @@ The colormap exists only in this preview. The archive on disk is always the raw
 ```python
 from paradex.io.camera_system.realsense_d405 import WristcamRemoteController
 
-wc = WristcamRemoteController("bringup", host="10.10.0.1")   # registers on construction
+# host defaults to $PARADEX_WRISTCAM_HOST when omitted
+wc = WristcamRemoteController("bringup", host="10.10.0.1")   # registers + starts heartbeat
 assert wc.ping()
 wc.validate(timeout=5.0)                 # both cameras have delivered a frame
 wc.snapshot("/tmp/wristcam_snapshot")    # one color + one 16-bit depth per camera
@@ -492,6 +493,7 @@ machines — always align on `timestamps_host`.
 | `dropped_frames` grows steadily | USB3 bandwidth shared between the two cameras | move one camera to another controller (`lsusb -t`), or drop to 640×480 / 15 fps |
 | `achieved_fps` low, `dropped_frames` 0 | the NUC cannot encode fast enough | use `--depth-format npy` (no PNG compression), leave `--transcode-h264` off |
 | A camera dies mid-episode | USB reset | the partner keeps recording; the failure lands in `wristcam_session.json["errors"]` and `is_error()` / `heartbeat` report it. Re-arm with the `reload` verb |
+| A camera goes quiet without any error | USB brownout — delivery stops without raising | after `--stall-timeout` (3 s) the camera is declared failed rather than silently truncating the episode; check the cabling and the port's power budget |
 | `locked by <controller>` | a previous controller never called `end` | wait `--controller-timeout` (15 s) for the watchdog to release it, or restart the unit |
 | The episode stops on its own after ~15 s | your client does not heartbeat | use `WristcamRemoteController` (heartbeats at 1 Hz) or raise `--controller-timeout` |
 | Episode aligns badly against the FLIR array | NTP drift between NUC and main PC | §9 step 1; re-check `chronyc tracking` on both |

@@ -14,6 +14,7 @@ depth as an 8-bit ``COLORMAP_JET`` MP4.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -428,6 +429,38 @@ def record_frames(recorder, devices, count, timeout=5.0):
     )
 
 
+@contextlib.contextmanager
+def feeding(devices, period=0.002):
+    """Free-run the given fake cameras for the duration of the block.
+
+    ``validate()`` waits for a frame that arrives *after* it captured its
+    baseline, so releasing a single frame beforehand is racy -- the worker may
+    already have consumed it. Real D405s keep delivering at 30 Hz; this makes the
+    doubles behave the same way while the block runs.
+    """
+
+    stop = threading.Event()
+
+    def pump(device):
+        while not stop.is_set():
+            device.release(1)
+            time.sleep(period)
+
+    threads = [threading.Thread(target=pump, args=(d,), daemon=True) for d in devices]
+    for thread in threads:
+        thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join(timeout=2.0)
+        time.sleep(0.05)  # let the workers drain the outstanding permits
+        for device in devices:
+            while device.gate.acquire(blocking=False):
+                pass
+
+
 def free_port():
     sock = socketlib.socket(socketlib.AF_INET, socketlib.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
@@ -840,6 +873,30 @@ class DualCameraTests(unittest.TestCase):
             self.assertEqual(len(frames), len(numbers))
             self.assertTrue(np.array_equal(frames[0], expected_depth(64, 48, int(numbers[0]))))
 
+    def test_a_camera_that_goes_silent_mid_run_is_flagged(self):
+        """A USB brownout can stop delivery without raising; that must not pass."""
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            recorder, _rs, devices = make_recorder(frame_timeout_ms=50, stall_timeout=0.3)
+            for device in devices.values():
+                device.release(1)
+            try:
+                recorder.start(tmpdir)
+                self.assertTrue(record_frames(recorder, devices, 2))
+                self.assertFalse(recorder.is_error())
+                # The right camera simply stops delivering. No exception is raised.
+                with feeding([devices["left"]]):
+                    self.assertTrue(
+                        wait_for(lambda: recorder.cameras["right"].error_event.is_set(), timeout=5.0)
+                    )
+                    self.assertTrue(recorder.is_error())
+                    self.assertIn("stopped delivering", recorder.cameras["right"].error_message)
+                    self.assertFalse(recorder.cameras["left"].error_event.is_set())
+                stats = recorder.stop()
+            finally:
+                recorder.end()
+            self.assertGreaterEqual(stats["left"]["frame_count"], stats["right"]["frame_count"])
+
     def test_open_failure_on_one_camera_is_reported_by_role(self):
         recorder, _rs, devices = make_recorder(startup_timeout=1.0)
         devices["left"].release(1)
@@ -942,9 +999,8 @@ class LifecycleTests(unittest.TestCase):
                 device.release(1)
             try:
                 recorder.open()
-                for device in devices.values():
-                    device.release(1)  # validate() demands a *new* frame
-                recorder.validate(timeout=2.0)
+                with feeding(devices.values()):
+                    recorder.validate(timeout=3.0)
 
                 data = recorder.get_data()
                 self.assertEqual(set(data), {"left", "right"})
@@ -976,9 +1032,9 @@ class LifecycleTests(unittest.TestCase):
             devices["right"].fail_next(RuntimeError("device disconnected"))
             devices["right"].release(1)
             self.assertTrue(wait_for(lambda: recorder.cameras["right"].error_event.is_set()))
-            devices["left"].release(1)  # the healthy camera is still streaming
-            with self.assertRaises(WristcamError) as ctx:
-                recorder.validate(timeout=0.5)
+            with feeding([devices["left"]]):  # the healthy camera is still streaming
+                with self.assertRaises(WristcamError) as ctx:
+                    recorder.validate(timeout=0.5)
             message = str(ctx.exception)
             self.assertIn("disconnected", message)
             self.assertIn("right", message)
@@ -994,9 +1050,9 @@ class LifecycleTests(unittest.TestCase):
         try:
             recorder.open()
             self.assertIsNotNone(recorder.cameras["right"].latest())  # has an old frame
-            devices["left"].release(1)  # only the left camera is still delivering
-            with self.assertRaises(WristcamError) as ctx:
-                recorder.validate(timeout=0.3)
+            with feeding([devices["left"]]):  # only the left camera still delivers
+                with self.assertRaises(WristcamError) as ctx:
+                    recorder.validate(timeout=0.3)
             self.assertIn("no new frame", str(ctx.exception))
             self.assertIn("right", str(ctx.exception))
         finally:
@@ -1264,9 +1320,8 @@ class WristcamDaemonTests(unittest.TestCase):
 
         self.assertEqual(self.send(action="register")["status"], "ok")
         self.assertEqual(self.send(action="heartbeat")["status"], "ok")
-        for device in self.devices.values():
-            device.release(1)  # validate() demands a new frame from each camera
-        self.assertEqual(self.send(action="validate", timeout=3.0)["status"], "ok")
+        with feeding(self.devices.values()):
+            self.assertEqual(self.send(action="validate", timeout=3.0)["status"], "ok")
         self.assertEqual(self.send(action="prepare", save_path=save_path)["status"], "ok")
 
         start = self.send(action="start", save_path=save_path)

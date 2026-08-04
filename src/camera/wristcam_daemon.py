@@ -487,6 +487,13 @@ def build_parser():
     parser.add_argument("--preview-port", type=int, default=WRISTCAM_PREVIEW_PORT)
     parser.add_argument("--preview-fps", type=float, default=4.0)
     parser.add_argument(
+        "--stall-timeout",
+        type=float,
+        default=3.0,
+        help="Seconds without a frame after which a previously streaming camera "
+        "is declared failed (a USB brownout can stop delivery without raising).",
+    )
+    parser.add_argument(
         "--controller-timeout",
         type=float,
         default=15.0,
@@ -516,6 +523,7 @@ def main(argv=None):
             color_format=args.color_format,
             align_depth_to_color=args.align_depth_to_color,
             transcode_h264=args.transcode_h264,
+            stall_timeout=args.stall_timeout,
             ping_port=args.ping_port,
             monitor_port=args.monitor_port,
             command_port=args.command_port,
