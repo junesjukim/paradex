@@ -390,6 +390,43 @@ class LifecycleTests(unittest.TestCase):
             rig.end()
             rig.end()
 
+    def test_repeated_episodes_leak_no_threads(self):
+        """A rig that leaks a recorder per episode kills a long teleop session."""
+        before = threading.active_count()
+        for cycle in range(6):
+            simulation = {r: {"produce_images": False} for r in "abc"}
+            if cycle % 2 == 0:
+                simulation["b"]["fail_on_start"] = True      # strict abort path
+            else:
+                simulation["c"]["fail_after_s"] = 0.03       # mid-run death path
+            rig = TeleopCameraRig(
+                tiny_config(roles=("a", "b", "c")),
+                simulated=True,
+                simulation=simulation,
+                failure_policy="strict" if cycle % 2 == 0 else "best_effort",
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                try:
+                    rig.start(os.path.join(tmp, "ep"))
+                    time.sleep(0.08)
+                    rig.stop()
+                except TeleopRigError:
+                    pass
+                finally:
+                    rig.end()
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            leaked = [
+                t.name for t in threading.enumerate()
+                if t.name.startswith(("rig-", "sim-"))
+            ]
+            if not leaked:
+                break
+            time.sleep(0.05)
+        self.assertEqual(leaked, [])
+        self.assertLessEqual(threading.active_count(), before + 1)
+
     def test_double_start_is_refused(self):
         journal = []
         backends = {"a": FakeBackend("a", journal)}
