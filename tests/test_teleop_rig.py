@@ -826,6 +826,56 @@ class AlignmentTests(unittest.TestCase):
         self.assertIn("dropped frames", holed_entry["note"])
         self.assertEqual(result["cameras"]["good"]["verdict"], "OK")
 
+    def test_nearest_neighbour_matching_agrees_with_brute_force(self):
+        """Property test for the core of the whole unit.
+
+        ``align_episode`` matches with ``searchsorted`` on a *sorted* copy and
+        then maps back through ``argsort``.  If that remapping were off, every
+        episode would be silently paired with the wrong frames, so check it
+        against an O(n*m) reference on random tracks - deliberately unsorted and
+        with duplicate timestamps.
+        """
+        rng = np.random.default_rng(7)
+        for trial in range(40):
+            reference = np.sort(rng.uniform(0, 5, int(rng.integers(2, 40))))
+            count = int(rng.integers(1, 40))
+            camera = rng.uniform(-0.5, 5.5, count)
+            if trial % 5 == 0:
+                camera[: max(1, count // 3)] = camera[0]
+            tolerance = float(rng.choice([0.005, 0.02, 0.1]))
+            with tempfile.TemporaryDirectory() as tmp:
+                episode = self._episode(tmp, {"ref": reference, "cam": camera})
+                result = align_episode(
+                    episode, tolerance_s=tolerance, reference_role="ref", write=False
+                )
+            np.testing.assert_allclose(result["timeline"], reference)
+            index = result["index"][result["roles"].index("cam")]
+            for tick_no, tick in enumerate(result["timeline"]):
+                distance = np.abs(camera - tick)
+                best = float(distance.min())
+                chosen = index[tick_no]
+                if best <= tolerance:
+                    self.assertGreaterEqual(chosen, 0)
+                    # Must index the ORIGINAL unsorted track, and be as near as
+                    # the true nearest neighbour (ties are equally acceptable).
+                    self.assertLessEqual(abs(camera[chosen] - tick), best + 1e-12)
+                else:
+                    self.assertEqual(chosen, -1)
+
+    def test_alignment_survives_degenerate_tracks(self):
+        for tracks in (
+            {"a": [1.0], "b": [1.0, 2.0]},
+            {"a": [1.0, 1.0, 1.0], "b": [1.0]},
+            {"a": np.arange(5.0), "b": [99.0]},
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                episode = self._episode(
+                    tmp, {k: np.asarray(v, dtype=float) for k, v in tracks.items()}
+                )
+                result = align_episode(episode, tolerance_s=0.02, write=False)
+            for role in result["roles"]:
+                self.assertIn("verdict", result["cameras"][role])
+
     def test_alignment_needs_a_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(TeleopRigError):
