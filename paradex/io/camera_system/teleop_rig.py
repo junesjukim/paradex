@@ -642,7 +642,9 @@ class SimulatedCameraBackend:
         except ImportError:
             return np.zeros((height, width, 3), dtype=np.uint8)
         # Stable per-role hue so an operator can tell the tiles apart at a glance.
-        seed = abs(hash(self.role)) % 180
+        # Deliberately not hash(): that is salted per process, which would repaint
+        # every tile on every run and make simulated output unreproducible.
+        seed = sum(self.role.encode("utf-8")) * 37 % 180
         image = np.zeros((height, width, 3), dtype=np.uint8)
         image[:, :, 0] = seed
         image[:, :, 1] = 160
@@ -1813,12 +1815,46 @@ class TeleopCameraRig:
             written[role] = target if done else None
         return written
 
-    def save_contact_sheet(self, path, cols=3, rows=2, tile_size=(320, 180)):
+    def probe_liveness(self, probe_s=0.25):
+        """Which cameras are *currently* delivering frames.
+
+        Sampling ``frame_id`` twice is the only clock-free way to tell a live
+        feed from a dead one holding up its last frame, and it works the same for
+        the local ZEDs and the NUC's D405s.
+        """
+        with self._lock:
+            backends = dict(self.backends)
+
+        def sample():
+            out = {}
+            for role, backend in backends.items():
+                try:
+                    out[role] = int((backend.get_data() or {}).get("frame_id", 0) or 0)
+                except Exception:
+                    out[role] = -1
+            return out
+
+        first = sample()
+        time.sleep(max(0.0, probe_s))
+        second = sample()
+        return {
+            role: {
+                "live": second.get(role, -1) > first.get(role, -1),
+                "frame_id": second.get(role, -1),
+                "advanced": second.get(role, -1) - first.get(role, -1),
+            }
+            for role in backends
+        }
+
+    def save_contact_sheet(self, path, cols=3, rows=2, tile_size=(320, 180), probe_s=0.25):
         """Tile one live frame per camera into a single PNG.
 
-        The fastest way for an operator to confirm all five feeds are live: a
-        camera that failed shows up as an explicit black MISSING tile rather than
-        as a silently absent row in some log.
+        The fastest way for an operator to confirm all five feeds are live.  A
+        camera that never armed becomes an explicit MISSING tile; one that armed
+        and then died becomes a dimmed STALLED tile with the reason stamped
+        across it.  A dead camera must never be able to look healthy here just
+        because it is still holding up the last frame it managed to grab - that
+        is the whole failure mode this sheet exists to expose.
         """
         try:
             import cv2
@@ -1826,50 +1862,81 @@ class TeleopCameraRig:
             raise TeleopRigError("contact sheet needs cv2: {}".format(exc)) from exc
 
         width, height = tile_size
+        liveness = self.probe_liveness(probe_s)
         with self._lock:
             backends = dict(self.backends)
+            start_errors = dict(self._start_errors)
+            runtime_failures = dict(self._runtime_failures)
         roles = self.roles
         sheet = np.zeros((rows * height, cols * width, 3), dtype=np.uint8)
+
+        def stamp(tile, text, origin, scale, colour, thickness=1):
+            cv2.putText(tile, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0),
+                        thickness + 2, cv2.LINE_AA)
+            cv2.putText(tile, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, colour,
+                        thickness, cv2.LINE_AA)
+
         for index in range(rows * cols):
             row, col = divmod(index, cols)
             y0, x0 = row * height, col * width
             tile = np.zeros((height, width, 3), dtype=np.uint8)
-            if index < len(roles):
-                role = roles[index]
-                spec = self.config.cameras[role]
-                backend = backends.get(role)
-                image = None
-                frames = 0
-                if backend is not None:
+            if index >= len(roles):
+                tile[:] = (12, 12, 12)
+                cv2.rectangle(tile, (0, 0), (width - 1, height - 1), (90, 90, 90), 1)
+                sheet[y0:y0 + height, x0:x0 + width] = tile
+                continue
+
+            role = roles[index]
+            spec = self.config.cameras[role]
+            backend = backends.get(role)
+            image, frames = None, 0
+            if backend is not None:
+                try:
                     data = backend.get_data() or {}
                     image = data.get("image")
                     frames = int(data.get("frames_written", data.get("frame_id", 0)) or 0)
-                if image is not None:
-                    tile = cv2.resize(image, (width, height))
-                    label = "{}  {}".format(role, spec.serial)
-                    colour = (255, 255, 255)
-                else:
-                    reason = self._start_errors.get(role) or self._runtime_failures.get(role) or "no frame"
-                    tile[:] = (24, 24, 24)
-                    cv2.putText(tile, "MISSING", (10, height // 2 - 6), cv2.FONT_HERSHEY_SIMPLEX,
-                                0.8, (60, 60, 220), 2, cv2.LINE_AA)
-                    cv2.putText(tile, reason[:38], (10, height // 2 + 20), cv2.FONT_HERSHEY_SIMPLEX,
-                                0.35, (150, 150, 200), 1, cv2.LINE_AA)
-                    label = "{}  {}".format(role, spec.serial)
-                    colour = (80, 80, 220)
-                cv2.putText(tile, label, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
-                cv2.putText(tile, label, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.45, colour, 1, cv2.LINE_AA)
-                meta = "{} @ {} | {} frames".format(spec.type, spec.host, frames)
-                cv2.putText(tile, meta, (8, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (0, 0, 0), 3, cv2.LINE_AA)
-                cv2.putText(tile, meta, (8, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.38, colour, 1, cv2.LINE_AA)
+                except Exception as exc:
+                    runtime_failures.setdefault(role, "get_data() raised {}".format(exc))
+            live = liveness.get(role, {}).get("live", False)
+            reason = start_errors.get(role) or runtime_failures.get(role)
+
+            if image is None:
+                # Never armed, or armed and produced nothing at all.
+                tile[:] = (24, 24, 24)
+                stamp(tile, "MISSING", (10, height // 2 - 6), 0.8, (60, 60, 220), 2)
+                stamp(tile, (reason or "no frame")[:38], (10, height // 2 + 20), 0.35, (150, 150, 200))
+                colour = (80, 80, 220)
+            elif not live:
+                # It has a frame, but that frame is stale: the feed is dead.
+                tile = (cv2.resize(image, (width, height)) * 0.35).astype(np.uint8)
+                band = tile[height // 2 - 16:height // 2 + 14]
+                band[:] = (0, 0, 90)
+                stamp(tile, "STALLED", (10, height // 2 + 6), 0.7, (80, 80, 255), 2)
+                stamp(tile, (reason or "no new frame")[:44], (10, height // 2 + 34), 0.35,
+                      (150, 150, 255))
+                colour = (80, 80, 255)
             else:
-                tile[:] = (12, 12, 12)
+                tile = cv2.resize(image, (width, height))
+                colour = (255, 255, 255)
+
+            stamp(tile, "{}  {}".format(role, spec.serial), (8, 18), 0.45, colour)
+            stamp(
+                tile,
+                "{} @ {} | {} frames | {}".format(
+                    spec.type, spec.host, frames, "LIVE" if live else "NO SIGNAL"
+                ),
+                (8, 36), 0.38, colour,
+            )
             cv2.rectangle(tile, (0, 0), (width - 1, height - 1), (90, 90, 90), 1)
             sheet[y0:y0 + height, x0:x0 + width] = tile
+
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         if not cv2.imwrite(path, sheet):
             raise TeleopRigError("failed to write contact sheet to {}".format(path))
-        print("{} contact sheet -> {}".format(LOG, path))
+        dead = sorted(r for r in roles if not liveness.get(r, {}).get("live", False))
+        print("{} contact sheet -> {} ({} of {} feeds live{})".format(
+            LOG, path, len(roles) - len(dead), len(roles),
+            "" if not dead else ", NO SIGNAL from {}".format(dead)))
         return path
 
 
@@ -1889,16 +1956,21 @@ def align_episode(episode_dir, tolerance_s=None, reference_role=None, write=True
     3. Every other camera is nearest-neighbour matched against those ticks;
        matches worse than ``tolerance_s`` are marked ``-1``.
 
-    The report deliberately carries two *different* error measures:
+    On the clock-offset problem, stated plainly: **a constant offset between two
+    hosts' clocks cannot be recovered from free-running timestamps.**  Nothing in
+    the data distinguishes "the NUC's clock is 180 ms ahead" from "the wrist
+    camera genuinely saw those photons 180 ms later" - there is no shared trigger
+    edge to anchor against.  The ZMQ NTP-lite exchange recorded in the manifest is
+    the *only* source of that number, so this helper does not pretend to infer it.
+    What it does instead is refuse to be quiet about it: any camera on a remote
+    host whose clock offset was never measured is reported ``UNCORRECTED_CLOCK``,
+    because its alignment is then only as good as whatever NTP discipline the two
+    machines happen to have.
 
-    ``residual_*``
-        How far the matched frame is from its tick.  Bounded by half a frame
-        interval, so it stays small **even when the clocks are badly offset** -
-        which is exactly why it must never be read on its own.
-    ``start_offset_s`` / ``end_offset_s``
-        How far the camera's recording window sits from the reference's.  A
-        constant clock error shows up here at full size, and this is the number
-        that catches an uncorrected NUC clock.
+    The residual figures answer a different question - "can I fuse these streams
+    at tolerance X?" - and are bounded by half a frame interval by construction,
+    so they stay reassuringly small even when a clock is badly wrong.  They must
+    never be read as evidence that the clocks agree.
     """
     episode_dir = os.path.abspath(episode_dir)
     manifest_path = os.path.join(episode_dir, "manifest.json")
@@ -1926,11 +1998,19 @@ def align_episode(episode_dir, tolerance_s=None, reference_role=None, write=True
         wall = np.load(path).astype(float).ravel()
         if wall.size == 0:
             continue
-        model = models.get(camera.get("host"), HostClockModel())
+        host_name = camera.get("host")
+        model = models.get(host_name, HostClockModel())
+        host_entry = hosts.get(host_name, {})
+        is_remote = host_entry.get("kind") == "remote"
+        offset = host_entry.get("clock_offset") or {}
+        uncertainty = ((offset.get("start") or {}).get("uncertainty_s")) if model.usable else None
         tracks[role] = {
             "common": np.asarray(model.to_common(wall), dtype=float),
-            "host": camera.get("host"),
-            "clock_corrected": bool(model.usable),
+            "host": host_name,
+            # A local host defines the common clock, so it needs no correction.
+            "clock_corrected": bool(model.usable) or not is_remote,
+            "needs_clock_correction": is_remote,
+            "clock_uncertainty_s": uncertainty,
         }
 
     if not tracks:
@@ -1965,39 +2045,80 @@ def align_episode(episode_dir, tolerance_s=None, reference_role=None, write=True
         index[row] = np.where(good, order[chosen], -1)
 
         matched = residual[good]
+        # A camera slower than the reference cannot possibly answer every tick:
+        # the best it can do is half its own frame interval.  Judge coverage
+        # against that, so a genuine dropout is distinguishable from a camera
+        # that is simply running at a lower rate.
+        interval = float(np.median(np.diff(times))) if times.size >= 2 else 0.0
+        cover_tolerance = interval / 2.0 + tolerance_s
+        within_span = (timeline >= times[0]) & (timeline <= times[-1])
+        span_ticks = int(np.count_nonzero(within_span))
+        covered = int(np.count_nonzero(within_span & (np.abs(residual) <= cover_tolerance)))
+
         report[role] = {
             "host": tracks[role]["host"],
             "clock_corrected": tracks[role]["clock_corrected"],
+            "needs_clock_correction": tracks[role]["needs_clock_correction"],
+            "clock_uncertainty_s": tracks[role]["clock_uncertainty_s"],
             "frames": int(times.size),
+            "frame_interval_s": interval,
             "matched": int(np.count_nonzero(good)),
             "unmatched": int(np.count_nonzero(~good)),
             "match_ratio": float(np.count_nonzero(good) / timeline.size) if timeline.size else 0.0,
+            "coverage_tolerance_s": cover_tolerance,
+            "covered": covered,
+            "span_ticks": span_ticks,
+            "coverage": float(covered / span_ticks) if span_ticks else 0.0,
+            "timeline_coverage": float(span_ticks / timeline.size) if timeline.size else 0.0,
             "residual_mean_s": float(np.mean(np.abs(matched))) if matched.size else None,
             "residual_median_s": float(np.median(np.abs(matched))) if matched.size else None,
             "residual_p95_s": float(np.percentile(np.abs(matched), 95)) if matched.size else None,
             "residual_max_s": float(np.max(np.abs(matched))) if matched.size else None,
             "residual_signed_median_s": float(np.median(matched)) if matched.size else None,
+            # Where this camera's recording window sits relative to the
+            # reference's. This is arming stagger + genuine clock error mixed
+            # together and is NOT a clock-offset estimate - see the docstring.
             "start_offset_s": float(times[0] - timeline[0]),
             "end_offset_s": float(times[-1] - timeline[-1]),
         }
-        constant = 0.5 * (report[role]["start_offset_s"] + report[role]["end_offset_s"])
-        report[role]["constant_offset_s"] = float(constant)
-        if role != reference_role and abs(constant) > tolerance_s:
-            report[role]["verdict"] = "CLOCK_OFFSET"
-            report[role]["note"] = (
-                "recording window sits {:+.4f}s from the reference. Nearest-neighbour "
-                "matching hides this (residuals stay under half a frame interval) but the "
-                "frames are paired with the WRONG instants. Fix the {} clock offset."
-                .format(constant, tracks[role]["host"])
+
+        # These are independent problems and a camera can have several at once,
+        # so report every one rather than letting the first mask the rest.
+        entry = report[role]
+        flags, notes = [], []
+        if entry["needs_clock_correction"] and not entry["clock_corrected"]:
+            flags.append("UNCORRECTED_CLOCK")
+            notes.append(
+                "host {!r} is a different machine and its clock offset was never measured. "
+                "A constant offset is NOT recoverable from free-running timestamps, so these "
+                "frames may be paired with the wrong instants by an unknown amount and the "
+                "small residuals prove nothing. Run the clock agent on {} so the rig can "
+                "record a ZMQ NTP-lite offset, or accept an error as large as the two "
+                "machines' NTP disagreement.".format(entry["host"], entry["host"])
             )
-        elif report[role]["match_ratio"] < 0.9:
-            report[role]["verdict"] = "SPARSE"
-            report[role]["note"] = "only {:.1%} of ticks found a frame within {:.1f} ms".format(
-                report[role]["match_ratio"], tolerance_s * 1e3
+        if entry["timeline_coverage"] < 0.95:
+            flags.append("TRUNCATED")
+            notes.append(
+                "covers only {:.1%} of the episode timeline ({:.2f}s of {:.2f}s); it started "
+                "late or stopped early.".format(
+                    entry["timeline_coverage"],
+                    times[-1] - times[0],
+                    timeline[-1] - timeline[0],
+                )
             )
-        else:
-            report[role]["verdict"] = "OK"
-            report[role]["note"] = ""
+        if entry["coverage"] < 0.98:
+            flags.append("GAPS")
+            notes.append(
+                "{:.1%} of ticks inside its own recording window have no frame within "
+                "{:.1f} ms (half its {:.1f} ms frame interval plus the {:.1f} ms tolerance) "
+                "- that is dropped frames, not a slower frame rate.".format(
+                    1.0 - entry["coverage"], cover_tolerance * 1e3,
+                    interval * 1e3, tolerance_s * 1e3,
+                )
+            )
+        entry["flags"] = flags
+        entry["verdict"] = "+".join(flags) if flags else "OK"
+        entry["note"] = " ".join(notes)
 
     result = {
         "episode_dir": episode_dir,
@@ -2036,8 +2157,8 @@ def format_alignment_report(result):
             result["reference_role"], result["timeline_ticks"], result["tolerance_s"] * 1e3
         )
     )
-    header = "{:<13} {:<6} {:>7} {:>8} {:>10} {:>10} {:>12} {:>8}".format(
-        "role", "host", "frames", "matched", "resid_med", "resid_p95", "const_off", "verdict"
+    header = "{:<13} {:<6} {:>7} {:>7} {:>9} {:>9} {:>9} {:>9}  {}".format(
+        "role", "host", "frames", "fps", "resid_med", "resid_p95", "coverage", "clock_unc", "verdict"
     )
     lines.append(header)
     lines.append("-" * len(header))
@@ -2047,19 +2168,32 @@ def format_alignment_report(result):
 
     for role in result["roles"]:
         entry = result["cameras"][role]
+        interval = entry.get("frame_interval_s") or 0.0
+        if not entry["needs_clock_correction"]:
+            clock = "n/a"
+        elif entry["clock_corrected"]:
+            clock = ms(entry["clock_uncertainty_s"]) if entry["clock_uncertainty_s"] else "ok"
+        else:
+            clock = "NONE"
         lines.append(
-            "{:<13} {:<6} {:>7} {:>8} {:>10} {:>10} {:>12} {:>8}".format(
+            "{:<13} {:<6} {:>7} {:>7} {:>9} {:>9} {:>9} {:>9}  {}".format(
                 role,
                 str(entry["host"])[:6],
                 entry["frames"],
-                "{}/{}".format(entry["matched"], result["timeline_ticks"]),
+                "{:.1f}".format(1.0 / interval) if interval > 0 else "-",
                 ms(entry["residual_median_s"]),
                 ms(entry["residual_p95_s"]),
-                "{:+.2f}".format(entry["constant_offset_s"] * 1e3),
+                "{:.1%}".format(entry["coverage"]),
+                clock,
                 entry["verdict"],
             )
         )
-    lines.append("(all figures in milliseconds)")
+    lines.append(
+        "(times in ms; coverage = ticks answered within half a frame interval + tolerance,"
+    )
+    lines.append(
+        " measured inside each camera's own recording window; clock_unc = NTP-lite uncertainty)"
+    )
     for role in result["roles"]:
         note = result["cameras"][role].get("note")
         if note:

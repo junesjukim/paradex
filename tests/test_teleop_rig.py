@@ -708,13 +708,14 @@ class AlignmentTests(unittest.TestCase):
         self.assertEqual(timeline.size, 30)
         self.assertEqual(report["reference_role"], result["reference_role"])
 
-    def test_an_uncorrected_nuc_clock_skew_is_reported_not_hidden(self):
+    def test_an_unmeasured_remote_clock_is_reported_not_hidden(self):
         """The silent-failure mode this whole module exists to prevent.
 
         A 250 ms clock skew is far bigger than a frame interval, so
         nearest-neighbour matching still finds a frame for every tick and the
-        residuals stay tiny - while every pair is 7-8 frames wrong.  The
-        constant-offset check is what catches it.
+        residuals stay tiny - while every pair is 7-8 frames wrong.  The skew is
+        not recoverable from the timestamps, so the report must flag the *absence
+        of a measurement* rather than pretend to infer the offset.
         """
         base = np.arange(150, dtype=float) / 30.0 + 1000.0
         skew = 0.250
@@ -726,13 +727,20 @@ class AlignmentTests(unittest.TestCase):
 
         wrist = result["cameras"]["wrist"]
         self.assertFalse(wrist["clock_corrected"])
-        # The residual alone looks perfectly healthy - that is the trap.
+        self.assertTrue(wrist["needs_clock_correction"])
+        # The residual and the coverage both look perfectly healthy - the trap.
         self.assertLess(wrist["residual_median_s"], 0.020)
-        # The honest measure exposes the full skew.
-        self.assertAlmostEqual(wrist["constant_offset_s"], skew, places=6)
-        self.assertEqual(wrist["verdict"], "CLOCK_OFFSET")
-        self.assertIn("WRONG", wrist["note"])
-        self.assertIn("CLOCK_OFFSET", format_alignment_report(result))
+        self.assertGreater(wrist["coverage"], 0.99)
+        # ...so the verdict, not the numbers, is what protects the operator.
+        self.assertIn("UNCORRECTED_CLOCK", wrist["flags"])
+        self.assertIn("NOT recoverable", wrist["note"])
+        report = format_alignment_report(result)
+        self.assertIn("UNCORRECTED_CLOCK", report)
+        self.assertIn("NONE", report)
+        # A purely local camera is never accused of a clock problem.
+        self.assertEqual(result["cameras"]["scene"]["verdict"], "OK")
+        self.assertEqual(result["cameras"]["scene"]["flags"], [])
+        self.assertFalse(result["cameras"]["scene"]["needs_clock_correction"])
 
     def test_a_measured_nuc_clock_skew_is_corrected_away(self):
         base = np.arange(150, dtype=float) / 30.0 + 1000.0
@@ -750,7 +758,10 @@ class AlignmentTests(unittest.TestCase):
 
         wrist = result["cameras"]["wrist"]
         self.assertTrue(wrist["clock_corrected"])
-        self.assertLess(abs(wrist["constant_offset_s"]), 1e-6)
+        # The measured offset puts the two recording windows back on top of
+        # each other, which is only possible because the ZMQ estimate exists.
+        self.assertLess(abs(wrist["start_offset_s"]), 1e-6)
+        self.assertLess(abs(wrist["end_offset_s"]), 1e-6)
         self.assertEqual(wrist["verdict"], "OK")
         self.assertEqual(wrist["matched"], result["timeline_ticks"])
 
@@ -772,6 +783,48 @@ class AlignmentTests(unittest.TestCase):
         self.assertLess(abs(wrist["start_offset_s"]), 1e-6)
         self.assertLess(abs(wrist["end_offset_s"]), 1e-4)
         self.assertEqual(wrist["verdict"], "OK")
+
+    def test_a_camera_that_dies_mid_episode_is_truncated_not_clock_blamed(self):
+        base = np.arange(300, dtype=float) / 30.0 + 1000.0
+        with tempfile.TemporaryDirectory() as tmp:
+            episode = self._episode(tmp, {"scene": base, "dead": base[:120]})
+            result = align_episode(episode, tolerance_s=0.020)
+        dead = result["cameras"]["dead"]
+        # A local camera that died is TRUNCATED and nothing else - in
+        # particular it is never blamed on a clock.
+        self.assertEqual(dead["flags"], ["TRUNCATED"])
+        self.assertLess(dead["timeline_coverage"], 0.95)
+        # Inside the window it did record, it was perfectly healthy.
+        self.assertGreater(dead["coverage"], 0.99)
+        self.assertIn("stopped early", dead["note"])
+
+    def test_a_slower_camera_is_not_mistaken_for_a_dropping_one(self):
+        # 15 Hz against a 60 Hz reference: frames are 66.7 ms apart, so a tick can
+        # sit up to 33.3 ms from the nearest frame - beyond the 20 ms tolerance.
+        fast = np.arange(300, dtype=float) / 60.0 + 1000.0
+        slow = np.arange(75, dtype=float) / 15.0 + 1000.0
+        with tempfile.TemporaryDirectory() as tmp:
+            episode = self._episode(tmp, {"fast": fast, "slow": slow})
+            result = align_episode(episode, tolerance_s=0.020)
+        slow_entry = result["cameras"]["slow"]
+        # It answers only ~3 of every 4 ticks at a fixed 20 ms tolerance...
+        self.assertLess(slow_entry["match_ratio"], 0.95)
+        # ...but that is its frame rate, not a fault.
+        self.assertEqual(slow_entry["verdict"], "OK")
+        self.assertGreater(slow_entry["coverage"], 0.99)
+
+    def test_real_dropouts_are_reported_as_gaps(self):
+        base = np.arange(300, dtype=float) / 30.0 + 1000.0
+        # Punch a 1 s hole out of the middle of the second camera.
+        holed = np.concatenate([base[:100], base[130:]])
+        with tempfile.TemporaryDirectory() as tmp:
+            episode = self._episode(tmp, {"good": base, "holed": holed})
+            result = align_episode(episode, tolerance_s=0.020)
+        holed_entry = result["cameras"]["holed"]
+        self.assertEqual(holed_entry["flags"], ["GAPS"])
+        self.assertLess(holed_entry["coverage"], 0.98)
+        self.assertIn("dropped frames", holed_entry["note"])
+        self.assertEqual(result["cameras"]["good"]["verdict"], "OK")
 
     def test_alignment_needs_a_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -922,11 +975,45 @@ class StatsAndSnapshotTests(unittest.TestCase):
             rig.start(os.path.join(tmp, "ep"))
             time.sleep(0.2)
             sheet_path = os.path.join(tmp, "sheet.png")
-            rig.save_contact_sheet(sheet_path, cols=3, rows=2, tile_size=(160, 90))
+            rig.save_contact_sheet(sheet_path, cols=3, rows=2, tile_size=(160, 90), probe_s=0.1)
             rig.stop()
             rig.end()
             sheet = cv2.imread(sheet_path)
         self.assertEqual(sheet.shape, (180, 480, 3))
+
+    def test_a_dead_camera_cannot_look_healthy_on_the_contact_sheet(self):
+        """A camera holding up its last frame is the silent failure this catches."""
+        import cv2
+
+        roles = ("a", "b")
+        backends = {
+            "a": SimulatedCameraBackend("a", fps=60),
+            # Produces frames, then dies while still holding a valid last image.
+            "b": SimulatedCameraBackend("b", fps=60, fail_after_s=0.2),
+        }
+        rig = TeleopCameraRig(
+            tiny_config(roles=roles),
+            backend_factory=lambda spec, host: backends[spec.role],
+            failure_policy="best_effort",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            rig.start(os.path.join(tmp, "ep"))
+            time.sleep(0.5)
+            # 'b' is dead but still has an image to hand.
+            self.assertIsNotNone(backends["b"].get_data().get("image"))
+            liveness = rig.probe_liveness(probe_s=0.1)
+            self.assertTrue(liveness["a"]["live"])
+            self.assertFalse(liveness["b"]["live"])
+
+            sheet_path = os.path.join(tmp, "sheet.png")
+            rig.save_contact_sheet(sheet_path, cols=2, rows=1, tile_size=(160, 90), probe_s=0.1)
+            rig.stop()
+            rig.end()
+            sheet = cv2.imread(sheet_path)
+        self.assertEqual(sheet.shape, (90, 320, 3))
+        # The dead tile is visibly dimmed, so the two tiles cannot look alike.
+        live_tile, dead_tile = sheet[:, :160], sheet[:, 160:]
+        self.assertLess(dead_tile.mean(), live_tile.mean())
 
     def test_snapshot_writes_one_png_per_live_camera(self):
         rig = TeleopCameraRig(tiny_config(roles=("a", "b")), simulated=True)
