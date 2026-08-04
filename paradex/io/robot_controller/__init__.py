@@ -74,3 +74,12 @@ def get_hand(
     if hand_name == "kistar":
         from .kistarcontroller import KistarController
         return KistarController()
+
+    # --- openarm rh56f1 hand (unit 4) ---
+    if hand_name == "openarm_rh56f1":
+        from .openarm_hand_controller import OpenArmHandController, RclpyBackend
+        params = dict(network_info.get("openarm_rh56f1", {}).get("param", {}))
+        params.setdefault("hand_side", hand_side)
+        params.setdefault("backend", RclpyBackend())
+        return OpenArmHandController(**params)
+    # --- end openarm rh56f1 hand ---
