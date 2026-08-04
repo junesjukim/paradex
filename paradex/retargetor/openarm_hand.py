@@ -41,7 +41,11 @@ Output schema (Inspire RH56F1 as mounted on OpenArm):
 * 6 actuated joints per hand, ``{side}_hand_{thumb_1,thumb_2,index_1,middle_1,
   ring_1,little_1}_joint``.
 * 6 further *mimic* joints per hand.  **pinocchio and MuJoCo both silently ignore
-  ``<mimic>``**, so they are enforced here in software::
+  ``<mimic>``** -- verified on ``v10_complete_mujoco.urdf``: pinocchio 4.0.0 and
+  MuJoCo 3.6.0 each report ``nq = 40`` with all 12 hand joints per hand as
+  independent DOFs.  (pinocchio also orders joints alphabetically rather than in
+  document order, which is why everything here resolves joints *by name*.)  So
+  they are enforced in software::
 
       thumb_3  = 1.2953 * thumb_2
       thumb_4  = 0.8962 * thumb_3      <- chained, mimics a mimic
