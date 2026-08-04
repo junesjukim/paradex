@@ -15,6 +15,14 @@ def get_arm(arm_name, **kwargs):
     if arm_name == "openarm":
         from .openarm_state_receiver import OpenArmStateReceiver
         return OpenArmStateReceiver()
+    # --- openarm arm (unit 2) ---
+    if arm_name in ("openarm_v10", "openarm_ik"):
+        from .openarm_arm_controller import OpenArmArmController
+        params = network_info.get(arm_name, {}).get("param", {})
+        if not params:
+            params = network_info.get("openarm_v10", {}).get("param", {})
+        return OpenArmArmController(**{**params, **kwargs})
+    # --- end openarm arm ---
 
 def get_hand(
     hand_name,
