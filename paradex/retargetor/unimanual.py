@@ -28,6 +28,20 @@ _HAND_RETARGETORS = {
 }
 
 
+# Arm names accepted by Retargetor. ``None`` means "hand only, no arm".
+_SUPPORTED_ARMS = (None, "xarm", "franka", "openarm", "openarm_v10")
+
+# Some arm names are versioned model identifiers that share one set of frame
+# conventions. Normalise them before touching DEVICE2WRIST / DEVICE2GLOBAL so a
+# new hardware revision does not need duplicated coordinate tables.
+_ARM_FRAME_ALIASES = {"openarm_v10": "openarm"}
+
+
+def _arm_frame_name(arm_name):
+    """Map an arm name onto the key used in the DEVICE2* coordinate tables."""
+    return _ARM_FRAME_ALIASES.get(arm_name, arm_name)
+
+
 def _resolve_hand(name, is_right=True, scale=1.0):
     if name is None:
         return None
@@ -56,12 +70,15 @@ class Retargetor(): # Input is only from Xsens
         if not np.isfinite(self.hand_scale) or self.hand_scale <= 0.0:
             raise ValueError(f"hand_scale must be a positive finite number, got {hand_scale}")
 
-        if arm_name not in [None, "xarm", "franka"]:
+        if arm_name not in _SUPPORTED_ARMS:
             raise ValueError("Invalid arm name")
         if hand_side not in ["Right", "Left", "Bimanual"]:
             raise ValueError("Invalid hand side")
 
         self.hand_side = hand_side
+        # Key used for DEVICE2WRIST / DEVICE2GLOBAL lookups. Identical to
+        # arm_name for every arm except the aliased ones (openarm_v10 -> openarm).
+        self.arm_frame_name = _arm_frame_name(arm_name)
 
         if self.hand_side == "Bimanual":
             left = hand_name_left if hand_name_left is not None else hand_name
@@ -88,15 +105,15 @@ class Retargetor(): # Input is only from Xsens
         if self.hand_side == "Bimanual":
             if self.arm_name is not None:
                 wrist_key_prefix = (
-                    self.arm_name + "_vive"
+                    self.arm_frame_name + "_vive"
                     if self.teleop_name == "vive"
-                    else self.arm_name
+                    else self.arm_frame_name
                 )
                 self.device2wrist = {
                     "Left": DEVICE2WRIST[wrist_key_prefix + "_Left"].copy(),
                     "Right": DEVICE2WRIST[wrist_key_prefix + "_Right"].copy(),
                 }
-                self.device2global = DEVICE2GLOBAL[self.arm_name].copy()
+                self.device2global = DEVICE2GLOBAL[self.arm_frame_name].copy()
             else:
                 left_name = hand_name_left if hand_name_left is not None else hand_name
                 right_name = hand_name_right if hand_name_right is not None else hand_name
@@ -107,23 +124,31 @@ class Retargetor(): # Input is only from Xsens
                 self.device2global = np.eye(4)
         elif self.arm_name is not None:
             wrist_key_prefix = (
-                self.arm_name + "_vive"
+                self.arm_frame_name + "_vive"
                 if self.teleop_name == "vive"
-                else self.arm_name
+                else self.arm_frame_name
             )
             self.device2wrist = DEVICE2WRIST[
                 wrist_key_prefix + "_" + hand_side
             ].copy()
-            self.device2global = DEVICE2GLOBAL[self.arm_name].copy()
+            self.device2global = DEVICE2GLOBAL[self.arm_frame_name].copy()
         else:
             self.device2wrist = DEVICE2WRIST[self.hand_name].copy()
             self.device2global = np.eye(4)
 
     def _compute_wrist_pose(self, side, data):
+        # DO NOT add clamping, scaling, slerp/EMA/low-pass smoothing, dead-bands
+        # or per-axis limits below. The rotation delta is deliberately passed
+        # through 1:1 and unclamped (MANUS gloves need the full rotation range),
+        # and the translation delta is deliberately 1:1 in metres. Outlier
+        # rejection already happens downstream in capture._PoseCommandLimiter,
+        # which is a binary accept/reject gate rather than a filter.
         device2wrist = self.device2wrist[side] if isinstance(self.device2wrist, dict) else self.device2wrist
         init_human = self.init_human_pose[side]
         init_robot = self.init_robot_pose[side]
 
+        # Lazy anchor: captured on the first get_action after start()/stop(),
+        # never in start(), so start-up latency can never create a jump.
         if init_human is None:
             init_human = data[side]["wrist"].copy()
             self.init_human_pose[side] = init_human
