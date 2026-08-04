@@ -1,3 +1,37 @@
+# MANUS ergonomics -> Inspire RH56F1 mapping for one OpenArm hand.
+#
+# Input : receiver.get_data()["ergonomics"][side], a name -> DEGREES dict.
+#         A larger "...Stretch" value means more flexion (more curl).
+#         MANUS calls the fifth finger "Pinky"; the robot joint is "little_1".
+# Output: 6 actuated joints in radians, order
+#         [thumb_1, thumb_2, index_1, middle_1, ring_1, little_1].
+#
+# Per joint the pipeline is
+#   gather  -> pick source[i] out of the ergonomics dict
+#   combine -> value = dot(weights, sources)
+#   affine  -> joint = (value - offset) * direction * scale
+#   clip    -> [lower + joint_limit_margin, upper - joint_limit_margin]
+# and the 6 actuated joints are then expanded to the 12 model joints via the
+# URDF mimic law (thumb_3 = 1.2953*thumb_2, thumb_4 = 0.8962*thumb_3,
+# {index,middle,ring,little}_2 = 1.1545*{...}_1).
+#
+# How to tune:
+#   wrong finger moves        -> fix `source` (and `weights`)
+#   finger moves backwards    -> flip `direction`
+#   hits its limit too early  -> lower `scale`
+#   pre-curled at rest        -> raise `offset` to the operator's open reading
+#   chatters against a limit  -> raise `joint_limit_margin`
+# Or record an open/closed pair and run
+# paradex.retargetor.openarm_hand.calibrate_and_save().
+#
+# Left/right mirroring lives in the URDF axis signs, so both hands take the same
+# non-negative command and both default to direction = +1.
+#
+# Thumb/finger self-contact: thumb_2 at full travel together with closed fingers
+# puts the thumb pad onto the index/middle finger (up to 12.5 mm of measured
+# interpenetration).  That is a grasp, so it is not clamped by default.  For
+# free-space teleop set `upper: 0.16` on thumb_2 below.  thumb_1 alone never
+# collides and no finger ever reaches the palm.
 side: right
 joint_limit_margin: 0.01
 missing_source_policy: hold

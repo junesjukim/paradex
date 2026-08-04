@@ -66,6 +66,30 @@ How to tune ``configs/openarm/hand_rh56f1_{left,right}.yaml``
   operator's open-hand reading, in degrees).  Or just run
   :func:`calibrate_hand_config` on an open/closed recording.
 * **Everything chatters against the limits** -> raise ``joint_limit_margin``.
+
+Thumb/finger self-contact (measured, not a bug)
+-----------------------------------------------
+Driving ``thumb_2`` (thumb flexion) to full travel *at the same time* as the
+fingers puts the thumb pad onto the index/middle fingers.  Measured in MuJoCo on
+``v10_complete_mujoco.urdf``, worst intra-hand penetration depth:
+
+===================================  ==================  ==================
+condition                            ``thumb_2`` onset   depth at full travel
+===================================  ==================  ==================
+fingers closed, ``thumb_1`` = 0      ~0.36 rad           10.2 mm
+fingers closed, ``thumb_1`` = full   ~0.16 rad           12.5 mm
+fingers open,   ``thumb_1`` = full   ~0.44 rad            4.2 mm
+===================================  ==================  ==================
+
+``thumb_1`` (opposition) alone never collides: with ``thumb_2 = 0`` the whole
+0..2.0944 sweep is clean, and **no finger ever reaches the palm**.  So this is
+the real hand closing onto itself, which is exactly what a grasp is -- it is not
+clamped away by default.  For free-space teleop where you do not want the
+actuators pressing against each other, cap the thumb in YAML::
+
+    joints:
+      thumb_2:
+        upper: 0.16      # instead of the URDF 0.474555024
 """
 
 import os
@@ -485,6 +509,12 @@ YAML_HEADER = """\
 #
 # Left/right mirroring lives in the URDF axis signs, so both hands take the same
 # non-negative command and both default to direction = +1.
+#
+# Thumb/finger self-contact: thumb_2 at full travel together with closed fingers
+# puts the thumb pad onto the index/middle finger (up to 12.5 mm of measured
+# interpenetration).  That is a grasp, so it is not clamped by default.  For
+# free-space teleop set `upper: 0.16` on thumb_2 below.  thumb_1 alone never
+# collides and no finger ever reaches the palm.
 """
 
 

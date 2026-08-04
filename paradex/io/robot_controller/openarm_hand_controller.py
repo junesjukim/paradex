@@ -376,11 +376,22 @@ class OpenArmHandController:
             targets = {side: self._normalize_action(action)}
         else:
             array = np.asarray(action, dtype=np.float64)
-            if array.ndim == 2 and array.shape[0] == len(self.hand_sides):
+            if array.ndim == 2:
+                # One row per hand, in self.hand_sides order.  Never silently
+                # flatten: a (2, 6) passed to a single-sided controller would
+                # otherwise be misread as one 12-joint model command.
+                if array.shape[0] != len(self.hand_sides):
+                    raise ValueError(
+                        f"a 2-D action needs one row per hand "
+                        f"({len(self.hand_sides)}: {self.hand_sides}), "
+                        f"got shape {array.shape}"
+                    )
                 targets = {
                     name: self._normalize_action(array[index])
                     for index, name in enumerate(self.hand_sides)
                 }
+            elif array.ndim != 1:
+                raise ValueError(f"action must be 1-D or 2-D, got {array.ndim}-D")
             else:
                 command = self._normalize_action(array)
                 targets = {name: command.copy() for name in self.hand_sides}

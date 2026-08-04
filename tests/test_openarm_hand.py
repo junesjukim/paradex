@@ -604,6 +604,18 @@ def test_controller_move_rejects_non_finite():
         controller.end()
 
 
+def test_controller_rejects_a_two_row_action_on_a_single_hand():
+    """A (2, 6) must never be flattened into a 12-joint model command."""
+    controller, _ = make_controller("right")
+    try:
+        with pytest.raises(ValueError, match="one row per hand"):
+            controller.move(np.zeros((2, 6)))
+        with pytest.raises(ValueError):
+            controller.move(np.zeros((2, 2, 6)))
+    finally:
+        controller.end()
+
+
 def test_controller_drives_both_hands_independently():
     controller, backend = make_controller("both")
     try:
