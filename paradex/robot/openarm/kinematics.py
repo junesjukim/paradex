@@ -706,6 +706,11 @@ class OpenArmKinematics:
             current = self._fk_from_full(q_work, s)
             pos_err = float(np.linalg.norm(target_p - current[:3, 3]))
             rot_err = float(np.linalg.norm(pin.log3(target_R @ current[:3, :3].T)))
+            # The final iterate was never scored inside the loop, and DLS with a
+            # decaying posture term does oscillate near the tolerance boundary,
+            # so keep whichever iterate is actually better.
+            if pos_err + 0.1 * rot_err > best_cost and np.all(np.isfinite(best_q)):
+                q_out, pos_err, rot_err = best_q, best_pos, best_rot
             converged = pos_err < pos_tol and rot_err < rot_tol
             if converged:
                 reason = "converged"

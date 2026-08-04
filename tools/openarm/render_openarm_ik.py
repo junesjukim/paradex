@@ -135,8 +135,17 @@ class FfmpegWriter:
         self.frames += 1
 
     def close(self) -> None:
-        self.process.stdin.close()
-        self.process.wait()
+        # ffmpeg may already be dead (broken pipe); reap it either way rather
+        # than leaving a zombie or blocking forever on a wedged child.
+        try:
+            self.process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=5)
 
 
 def main() -> int:
@@ -189,101 +198,137 @@ def main() -> int:
         period = 1.0 / args.leader_fps
         start = time.perf_counter()
         previous = None
-        while not stop_event.is_set():
-            tick = time.perf_counter()
-            elapsed = tick - start
-            if elapsed >= args.duration:
-                break
+        try:
+            while not stop_event.is_set():
+                tick = time.perf_counter()
+                elapsed = tick - start
+                if elapsed >= args.duration:
+                    break
 
-            q14 = controller.commanded_joints()
-            if not np.all(np.isfinite(q14)):
-                samples["nan"] += 1
-            else:
-                joint_log.append(q14.copy())
-                if previous is not None:
-                    for index, side in enumerate(("left", "right")):
-                        achieved = kin.fk(q14[7 * index : 7 * (index + 1)], side)
-                        pos_err, rot_err = pose_error(achieved, previous[side])
-                        samples["pos"].append(pos_err)
-                        samples["rot"].append(rot_err)
+                q14 = controller.commanded_joints()
+                if not np.all(np.isfinite(q14)):
+                    samples["nan"] += 1
+                else:
+                    joint_log.append(q14.copy())
+                    if previous is not None:
+                        for index, side in enumerate(("left", "right")):
+                            achieved = kin.fk(q14[7 * index : 7 * (index + 1)], side)
+                            pos_err, rot_err = pose_error(achieved, previous[side])
+                            samples["pos"].append(pos_err)
+                            samples["rot"].append(rot_err)
 
-            phase = 2.0 * np.pi * args.cycles * elapsed / args.duration
-            targets = {side: trajectory(home[side], phase, args) for side in ("left", "right")}
-            controller.move({"Left": targets["left"], "Right": targets["right"]})
-            previous = targets
+                phase = 2.0 * np.pi * args.cycles * elapsed / args.duration
+                targets = {
+                    side: trajectory(home[side], phase, args) for side in ("left", "right")
+                }
+                controller.move({"Left": targets["left"], "Right": targets["right"]})
+                previous = targets
 
-            time.sleep(max(0.0, period - (time.perf_counter() - tick)))
-        stop_event.set()
+                time.sleep(max(0.0, period - (time.perf_counter() - tick)))
+        except Exception as exc:
+            print(f"[render] leader loop failed: {exc}", file=sys.stderr)
+            samples["leader_error"] = str(exc)
+        finally:
+            # The render loop's only exit condition is this event; without the
+            # finally an exception here would hang main() forever.
+            stop_event.set()
 
     leader = Thread(target=leader_loop, daemon=True)
     leader.start()
 
-    writer = None
-    renderer = None
-    if args.render:
-        import mujoco
-
-        # The URDF carries no <visual><global offwidth=...> clause, so the
-        # offscreen framebuffer defaults to 640x480. Widen it before the GL
-        # context is created.
-        backend.model.vis.global_.offwidth = max(
-            int(backend.model.vis.global_.offwidth), args.width
-        )
-        backend.model.vis.global_.offheight = max(
-            int(backend.model.vis.global_.offheight), args.height
-        )
-        # The URDF declares no lights, so the (dim) default headlight is all we
-        # get. Brighten it or the video is a black rectangle.
-        backend.model.vis.headlight.ambient[:] = 0.55
-        backend.model.vis.headlight.diffuse[:] = 0.75
-        backend.model.vis.headlight.specular[:] = 0.15
-
-        renderer = mujoco.Renderer(backend.model, args.height, args.width)
-        camera = mujoco.MjvCamera()
-        camera.lookat[:] = [0.0, 0.0, args.camera_height]
-        camera.distance = args.camera_distance
-        camera.azimuth = args.camera_azimuth
-        camera.elevation = args.camera_elevation
-        scene_data = mujoco.MjData(backend.model)
-        writer = FfmpegWriter(args.render, args.width, args.height, args.video_fps)
-
-        frame_period = 1.0 / args.video_fps
-        next_frame = time.perf_counter()
-        while not stop_event.is_set():
-            with backend.lock:
-                scene_data.qpos[:] = backend.data.qpos
-            mujoco.mj_forward(backend.model, scene_data)
-            renderer.update_scene(scene_data, camera)
-            writer.write(renderer.render())
-            next_frame += frame_period
-            time.sleep(max(0.0, next_frame - time.perf_counter()))
-    else:
-        stop_event.wait(timeout=args.duration + 2.0)
-
-    stop_event.set()
-    leader.join(timeout=2.0)
-
-    stats = controller.stats
-    rate = controller.command_rate_hz()
-    controller.end()
+    # Built before the try so the ffmpeg child and the GL context are always
+    # reachable by the teardown, even if the frame loop raises immediately.
+    writer, renderer, scene = setup_render(args, backend)
+    try:
+        run_capture(args, backend, stop_event, writer, renderer, scene)
+    finally:
+        stop_event.set()
+        leader.join(timeout=2.0)
+        stats = controller.stats
+        rate = controller.command_rate_hz()
+        for label, close in (
+            ("controller", controller.end),
+            ("writer", writer.close if writer is not None else None),
+            ("renderer", renderer.close if renderer is not None else None),
+        ):
+            if close is None:
+                continue
+            try:
+                close()
+            except Exception as exc:
+                print(f"[render] {label} teardown failed: {exc}", file=sys.stderr)
 
     if writer is not None:
-        writer.close()
         print(f"[render] wrote {writer.frames} frames -> {args.render}")
-    if renderer is not None:
-        try:
-            renderer.close()
-        except Exception:
-            pass
-
     if args.stats:
         print_stats(args, stats, rate, samples, joint_log)
 
-    nan_count = samples["nan"]
-    if nan_count:
-        print(f"[render] FAILED: {nan_count} non-finite commands", file=sys.stderr)
+    problems = (
+        samples["nan"]
+        + stats["nan_rejects"]
+        + stats["state_errors"]
+        + stats["solve_errors"]
+        + stats["record_errors"]
+    )
+    if problems or "leader_error" in samples:
+        print(f"[render] FAILED: {problems} rejected/erroring samples", file=sys.stderr)
         return 1
     return 0
+
+
+def setup_render(args, backend):
+    """Create the ffmpeg writer, the GL renderer and the scene camera/data."""
+    if not args.render:
+        return None, None, None
+
+    import mujoco
+
+    # The URDF carries no <visual><global offwidth=...> clause, so the
+    # offscreen framebuffer defaults to 640x480. Widen it before the GL context
+    # is created.
+    backend.model.vis.global_.offwidth = max(
+        int(backend.model.vis.global_.offwidth), args.width
+    )
+    backend.model.vis.global_.offheight = max(
+        int(backend.model.vis.global_.offheight), args.height
+    )
+    # The URDF declares no lights, so the (dim) default headlight is all we get.
+    # Brighten it or the video is a black rectangle.
+    backend.model.vis.headlight.ambient[:] = 0.55
+    backend.model.vis.headlight.diffuse[:] = 0.75
+    backend.model.vis.headlight.specular[:] = 0.15
+
+    renderer = mujoco.Renderer(backend.model, args.height, args.width)
+    camera = mujoco.MjvCamera()
+    camera.lookat[:] = [0.0, 0.0, args.camera_height]
+    camera.distance = args.camera_distance
+    camera.azimuth = args.camera_azimuth
+    camera.elevation = args.camera_elevation
+    scene_data = mujoco.MjData(backend.model)
+    writer = FfmpegWriter(args.render, args.width, args.height, args.video_fps)
+    return writer, renderer, (camera, scene_data, mujoco)
+
+
+def run_capture(args, backend, stop_event, writer, renderer, scene) -> None:
+    """Render frames until ``stop_event`` is set."""
+    if writer is None:
+        stop_event.wait(timeout=args.duration + 2.0)
+        return
+
+    camera, scene_data, mujoco = scene
+    frame_period = 1.0 / args.video_fps
+    next_frame = time.perf_counter()
+    while not stop_event.is_set():
+        with backend.lock:
+            scene_data.qpos[:] = backend.data.qpos
+        mujoco.mj_forward(backend.model, scene_data)
+        renderer.update_scene(scene_data, camera)
+        writer.write(renderer.render())
+        # Clamp instead of letting next_frame fall arbitrarily behind: if
+        # rendering is slower than the frame period, an unclamped schedule
+        # never sleeps and the MP4 comes out time-compressed.
+        next_frame = max(next_frame + frame_period, time.perf_counter())
+        time.sleep(max(0.0, next_frame - time.perf_counter()))
 
 
 def print_stats(args, stats, rate, samples, joint_log) -> None:

@@ -99,7 +99,10 @@ def reorder_joint_state(names, values, wanted) -> np.ndarray:
         )
     lookup: Dict[str, int] = {}
     for index, name in enumerate(names):
-        lookup.setdefault(str(name), index)
+        key = str(name)
+        if key in lookup:
+            raise ValueError(f"joint state lists {key!r} more than once")
+        lookup[key] = index
     missing = [name for name in wanted if name not in lookup]
     if missing:
         raise KeyError(f"joint state is missing joints: {missing}")
@@ -253,9 +256,14 @@ class MujocoBackend(RosBackend):
             name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, jid)
             if name is not None:
                 self._qpos_adr[name] = int(self.model.jnt_qposadr[jid])
-        missing = [n for n in BIMANUAL_ARM_JOINT_NAMES if n not in self._qpos_adr]
+        # latest_joint_state() reports head + arms, so both must exist.
+        missing = [
+            n
+            for n in HEAD_JOINT_NAMES + BIMANUAL_ARM_JOINT_NAMES
+            if n not in self._qpos_adr
+        ]
         if missing:
-            raise ValueError(f"MuJoCo model is missing arm joints: {missing}")
+            raise ValueError(f"MuJoCo model is missing joints: {missing}")
         mujoco.mj_forward(self.model, self.data)
 
     def set_joint(self, name: str, value: float) -> None:
@@ -298,18 +306,35 @@ _shared_executor_thread = None
 _shared_executor_lock = Lock()
 
 
-def _ensure_shared_executor(rclpy_module):
+def _ensure_shared_executor():
     """One MultiThreadedExecutor spun once, shared by every ROS node here."""
     global _shared_executor, _shared_executor_thread
     from rclpy.executors import MultiThreadedExecutor
 
-    del rclpy_module
     with _shared_executor_lock:
-        if _shared_executor is None:
+        alive = _shared_executor_thread is not None and _shared_executor_thread.is_alive()
+        if _shared_executor is None or not alive:
+            # A previous rclpy.shutdown() kills spin() without clearing these
+            # globals; reusing the dead executor would add nodes that nobody
+            # ever spins, so joint states would silently never arrive.
             _shared_executor = MultiThreadedExecutor(num_threads=4)
             _shared_executor_thread = Thread(target=_shared_executor.spin, daemon=True)
             _shared_executor_thread.start()
         return _shared_executor
+
+
+def _reset_shared_executor():
+    """Drop the shared executor, e.g. right before ``rclpy.shutdown()``."""
+    global _shared_executor, _shared_executor_thread
+    with _shared_executor_lock:
+        executor = _shared_executor
+        _shared_executor = None
+        _shared_executor_thread = None
+    if executor is not None:
+        try:
+            executor.shutdown()
+        except Exception:
+            pass
 
 
 class RclpyOpenArmBackend(RosBackend):
@@ -373,9 +398,12 @@ class RclpyOpenArmBackend(RosBackend):
         point.positions = [float(v) for v in positions]
         if velocities is not None:
             point.velocities = [float(v) for v in np.asarray(velocities, dtype=np.float64)]
-        horizon = float(time_from_start)
-        point.time_from_start.sec = int(horizon)
-        point.time_from_start.nanosec = int(round((horizon - int(horizon)) * 1e9))
+        # divmod, not int()+round(): a fractional part that rounds up to 1.0
+        # would otherwise emit nanosec == 1e9, which violates the Duration
+        # invariant and is rejected by some middleware.
+        seconds, nanos = divmod(int(round(float(time_from_start) * 1e9)), 1_000_000_000)
+        point.time_from_start.sec = int(seconds)
+        point.time_from_start.nanosec = int(nanos)
         msg.points.append(point)
         self.arm_pub.publish(msg)
 
@@ -390,7 +418,7 @@ class RclpyOpenArmBackend(RosBackend):
 
     def spin(self):
         if self._executor is None:
-            self._executor = _ensure_shared_executor(self._rclpy)
+            self._executor = _ensure_shared_executor()
             self._executor.add_node(self.node)
 
     def shutdown(self):
@@ -408,6 +436,10 @@ class RclpyOpenArmBackend(RosBackend):
         except Exception:
             pass
         if self._owns_rclpy and self._rclpy.ok():
+            # rclpy.shutdown() stops the shared executor's spin thread, so the
+            # module-level handle must go with it or the next controller in this
+            # process would attach nodes to a dead executor.
+            _reset_shared_executor()
             self._rclpy.shutdown()
 
 
@@ -417,6 +449,27 @@ class RclpyOpenArmBackend(RosBackend):
 
 _core_registry: Dict[tuple, "_OpenArmArmCore"] = {}
 _core_registry_lock = Lock()
+
+
+def _acquire_core(key, builder) -> "_OpenArmArmCore":
+    """Get-or-create a shared core and take a reference to it, atomically.
+
+    The build happens *inside* the registry lock. That costs one URDF parse
+    while blocking other constructors, but it is what makes this safe: a
+    lookup-then-attach split lets another thread's ``end()`` drop the refcount
+    to zero and shut the core down in between, and a build-then-insert split
+    lets a losing racer tear down a caller-supplied backend that the winner is
+    still using.
+    """
+    with _core_registry_lock:
+        core = _core_registry.get(key)
+        if core is not None and not core.exit_event.is_set():
+            core._refcount += 1
+            return core
+        core = builder(key)
+        core._refcount = 1
+        _core_registry[key] = core
+        return core
 
 
 class _OpenArmArmCore:
@@ -477,6 +530,12 @@ class _OpenArmArmCore:
         self._cmd_q = {side: np.clip(READY_ARM_POSE[side], *self._limits[side]) for side in SIDES}
         self._setpoint: Dict[str, Optional[Tuple[str, np.ndarray]]] = {s: None for s in SIDES}
         self._hold_q: Dict[str, Optional[np.ndarray]] = {s: None for s in SIDES}
+        # Wrist pose corresponding to the current setpoint, computed by the
+        # control thread. The record thread reads it instead of running FK, so
+        # recording never needs the (contended) kinematics lock.
+        self._action_pose: Dict[str, np.ndarray] = {
+            s: np.eye(4, dtype=np.float64) for s in SIDES
+        }
 
         self._sensed_q: Dict[str, Optional[np.ndarray]] = {s: None for s in SIDES}
         self._sensed_v: Dict[str, Optional[np.ndarray]] = {s: None for s in SIDES}
@@ -504,9 +563,12 @@ class _OpenArmArmCore:
             "velocity_clamps": 0,
             "nan_rejects": 0,
             "state_errors": 0,
+            "solve_errors": 0,
+            "record_errors": 0,
         }
 
         self._sessions: Dict[object, Dict[str, object]] = {}
+        self._last_error_print = 0.0
 
         self.backend.spin()
         self._poll_state()
@@ -519,13 +581,20 @@ class _OpenArmArmCore:
     # -------------------------------------------------------------- #
     # state ingestion
     # -------------------------------------------------------------- #
+    def _report_error(self, message: str, period: float = 2.0) -> None:
+        """Set the error flag, but do not spam stdout at the control rate."""
+        self.error_event.set()
+        now = time.monotonic()
+        if now - self._last_error_print >= period:
+            self._last_error_print = now
+            print(f"[openarm] {message}")
+
     def _poll_state(self) -> None:
         try:
             state = self.backend.latest_joint_state()
         except Exception as exc:  # transport blew up
             self.stats["state_errors"] += 1
-            self.error_event.set()
-            print(f"[openarm] joint state read failed: {exc}")
+            self._report_error(f"joint state read failed: {exc}")
             return
         if not state:
             return
@@ -554,8 +623,7 @@ class _OpenArmArmCore:
                 }
         except (KeyError, ValueError) as exc:
             self.stats["state_errors"] += 1
-            self.error_event.set()
-            print(f"[openarm] malformed /openarm/joint_states: {exc}")
+            self._report_error(f"malformed joint_states: {exc}")
             return
 
         stamp = state.get("time")
@@ -568,6 +636,13 @@ class _OpenArmArmCore:
                     # Latch once so an uncommanded arm holds still instead of
                     # chasing its own noisy feedback.
                     self._hold_q[side] = np.clip(q_by_side[side], *self._limits[side])
+                    # Re-anchor the command on where the robot actually is.
+                    # _cmd_q starts at the ready pose, and it is both the IK
+                    # seed and the velocity-clamp anchor: leaving it there
+                    # would make the first move() ramp from the ready pose
+                    # instead of from the real state, which is a real motion
+                    # hazard and would defeat the velocity clamp.
+                    self._cmd_q[side] = self._hold_q[side].copy()
             self._sensed_time = float(stamp) if stamp is not None else time.time()
 
     # -------------------------------------------------------------- #
@@ -584,6 +659,11 @@ class _OpenArmArmCore:
         q7 = np.asarray(q7, dtype=np.float64).reshape(-1)
         if q7.shape != (7,):
             raise ValueError(f"joint action must have 7 entries, got {q7.shape}")
+        # Reject here rather than in the control loop: a non-finite joint
+        # setpoint would otherwise reach FK on the recording path and raise
+        # inside a daemon thread.
+        if not np.all(np.isfinite(q7)):
+            raise ValueError("joint action contains non-finite values")
         with self.lock:
             self._setpoint[side] = ("joint", q7.copy())
 
@@ -597,13 +677,29 @@ class _OpenArmArmCore:
     # control
     # -------------------------------------------------------------- #
     def _solve_side(self, side, setpoint, seed):
-        """Return (q7, ok) for one arm.  Runs inside the control thread."""
-        lower, upper = self._limits[side]
-        if setpoint is None:
-            hold = self._hold_q[side]
-            return (seed if hold is None else hold), False
+        """Return ``(q7, active, action_pose)`` for one arm.
 
-        kind, value = setpoint
+        Runs inside the control thread.  ``action_pose`` is the wrist pose this
+        command corresponds to; the record thread reuses it so recording never
+        touches the kinematics.  ``active`` is False while the arm has never
+        been commanded, in which case it simply holds position.
+        """
+        lower, upper = self._limits[side]
+        active = True
+        action_pose = None
+
+        if setpoint is None:
+            active = False
+            hold = self._hold_q[side]
+            # Fall through to the clamp/clip below rather than returning here:
+            # the first tick after _hold_q latches would otherwise publish an
+            # unbounded step from the ready pose to the sensed pose.
+            q_des = seed if hold is None else hold
+            kind = "joint"
+            value = q_des
+        else:
+            kind, value = setpoint
+
         if kind == "joint":
             q_des = value
         else:
@@ -627,12 +723,14 @@ class _OpenArmArmCore:
             if info["failed"]:
                 self.stats["ik_failures"] += 1
                 q_des = seed
+            else:
+                action_pose = np.asarray(value, dtype=np.float64).copy()
 
         q_des = np.asarray(q_des, dtype=np.float64).reshape(-1)
         if q_des.shape != (7,) or not np.all(np.isfinite(q_des)):
             self.stats["nan_rejects"] += 1
-            self.error_event.set()
-            return seed, True
+            self._report_error(f"non-finite {side} joint command rejected")
+            return seed.copy(), active, None
 
         # Per-joint velocity clamp from the model limits.
         delta = q_des - seed
@@ -646,7 +744,12 @@ class _OpenArmArmCore:
         n_clipped = int(np.count_nonzero(np.abs(q_cmd - clipped) > 1e-12))
         if n_clipped:
             self.stats["limit_clips"] += n_clipped
-        return clipped, True
+
+        if action_pose is None:
+            # Joint-mode (or hold) command: record where the wrist ends up.
+            with self.kin_lock:
+                action_pose = self.kin.fk(clipped, side)
+        return clipped, active, action_pose
 
     def control_loop(self) -> None:
         period = 1.0 / self.fps
@@ -659,10 +762,23 @@ class _OpenArmArmCore:
                 seeds = {s: self._cmd_q[s].copy() for s in SIDES}
 
             new_cmd = {}
+            new_pose = {}
             any_active = False
             for side in SIDES:
-                q_cmd, active = self._solve_side(side, setpoints[side], seeds[side])
-                new_cmd[side] = np.asarray(q_cmd, dtype=np.float64)
+                try:
+                    q_cmd, active, action_pose = self._solve_side(
+                        side, setpoints[side], seeds[side]
+                    )
+                except Exception as exc:
+                    # A dead control thread is the worst possible failure: the
+                    # arm freezes on its last command and nothing reports it.
+                    # Hold position, flag the error, keep the loop alive.
+                    self.stats["solve_errors"] += 1
+                    self._report_error(f"{side} solve failed: {exc}")
+                    q_cmd, active, action_pose = seeds[side].copy(), False, None
+                new_cmd[side] = np.asarray(q_cmd, dtype=np.float64).copy()
+                if action_pose is not None:
+                    new_pose[side] = action_pose
                 any_active = any_active or active
 
             q14 = np.concatenate([new_cmd["left"], new_cmd["right"]])
@@ -687,12 +803,13 @@ class _OpenArmArmCore:
                     )
                     self.stats["publishes"] += 1
                 except Exception as exc:
-                    self.error_event.set()
-                    print(f"[openarm] publish failed: {exc}")
+                    self._report_error(f"publish failed: {exc}")
 
             with self.lock:
                 for side in SIDES:
                     self._cmd_q[side] = new_cmd[side]
+                    if side in new_pose:
+                        self._action_pose[side] = new_pose[side]
                 self.stats["ticks"] += 1
                 if any_active:
                     self._last_publish_stamps.append(time.perf_counter())
@@ -717,9 +834,16 @@ class _OpenArmArmCore:
         period = 1.0 / self.save_fps
         while not self.exit_event.is_set():
             start_time = time.perf_counter()
-            with self.lock:
-                if self._sessions:
-                    self._append_samples_locked()
+            try:
+                with self.lock:
+                    if self._sessions:
+                        self._append_samples_locked()
+            except Exception as exc:
+                # One bad frame must not end the recording: an exception
+                # escaping here kills the daemon thread and stop() would then
+                # silently write a truncated episode.
+                self.stats["record_errors"] += 1
+                self._report_error(f"recording frame dropped: {exc}")
             elapsed = time.perf_counter() - start_time
             time.sleep(max(0.0, period - elapsed))
 
@@ -738,16 +862,10 @@ class _OpenArmArmCore:
             torque = np.concatenate(
                 [self._sensed_e[s] if self._sensed_e[s] is not None else nan7 for s in sides]
             )
-            actions = []
-            for s in sides:
-                setpoint = self._setpoint[s]
-                if setpoint is None:
-                    actions.append(np.eye(4, dtype=np.float64))
-                elif setpoint[0] == "pose":
-                    actions.append(setpoint[1].copy())
-                else:
-                    with self.kin_lock:
-                        actions.append(self.kin.fk(setpoint[1], s))
+            # Poses are precomputed by the control thread. Running FK here
+            # would mean holding self.lock while waiting on kin_lock behind a
+            # multi-millisecond IK solve, which would make move() block.
+            actions = [self._action_pose[s].copy() for s in sides]
             action = actions[0] if len(actions) == 1 else np.stack(actions, axis=0)
             action_qpos = np.concatenate([self._cmd_q[s] for s in sides])
 
@@ -804,16 +922,14 @@ class _OpenArmArmCore:
                 poses[s] = self.kin.fk(qpos[s] if qpos[s] is not None else cmd[s], s)
         return qpos, cmd, poses, (stamp if stamp is not None else time.time())
 
-    def attach(self) -> None:
-        with _core_registry_lock:
-            self._refcount += 1
-
     def detach(self) -> None:
         with _core_registry_lock:
             self._refcount -= 1
             dead = self._refcount <= 0
             if dead and self._registry_key is not None:
-                _core_registry.pop(self._registry_key, None)
+                # Only evict ourselves; a rebuilt core may already hold the key.
+                if _core_registry.get(self._registry_key) is self:
+                    _core_registry.pop(self._registry_key, None)
         if dead:
             self.shutdown()
 
@@ -825,6 +941,14 @@ class _OpenArmArmCore:
             keys = list(self._sessions.keys())
         for key in keys:
             self.stop_session(key)
+        if self.control_thread.is_alive() or self.record_thread.is_alive():
+            # Tearing the transport down under a live control thread would let
+            # it publish on a destroyed node. Leak the backend instead.
+            print("[openarm] worker thread did not stop; leaving the backend open")
+            return
+        # The last reference owns the teardown, including a caller-supplied
+        # backend: _acquire_core guarantees one core per key, so nobody else is
+        # still using it.
         try:
             self.backend.shutdown()
         except Exception:
@@ -902,12 +1026,30 @@ class OpenArmArmController:
         self.time_from_start = horizon
 
         resolved_urdf = str(urdf_path) if urdf_path is not None else default_urdf_path()
+        # Every behavioural parameter belongs in the key. A shared core is
+        # configured once by whoever creates it, so two controllers asking for
+        # the same key but different postures / ik_opts would silently get the
+        # first one's settings.
         key = (
             resolved_urdf,
             str(arm_topic),
             str(state_topic),
             round(self.fps, 6),
             round(float(record_fps), 6),
+            round(self.time_from_start, 9),
+            bool(publish_velocity),
+            round(float(velocity_scale), 9),
+            round(float(joint_limit_margin), 9),
+            repr(sorted((ik_opts or {}).items(), key=lambda item: item[0])),
+            repr(
+                sorted(
+                    (
+                        normalize_side(s),
+                        tuple(np.asarray(v, dtype=np.float64).reshape(-1).tolist()),
+                    )
+                    for s, v in (posture or {}).items()
+                )
+            ),
             id(backend) if backend is not None else 0,
         )
 
@@ -934,22 +1076,12 @@ class OpenArmArmController:
             )
 
         if shared:
-            with _core_registry_lock:
-                core = _core_registry.get(key)
-            if core is None:
-                core = _build_core(key)
-                with _core_registry_lock:
-                    existing = _core_registry.get(key)
-                    if existing is None:
-                        _core_registry[key] = core
-                    else:
-                        core.shutdown()
-                        core = existing
+            core = _acquire_core(key, _build_core)
         else:
             core = _build_core(None)
+            core._refcount = 1
 
         self._core = core
-        self._core.attach()
         self.kin = core.kin
         self._ended = False
         self._session_key = (id(self), tuple(self.sides))
@@ -967,6 +1099,7 @@ class OpenArmArmController:
         bimanual joint vector, or a ``{"Left": ..., "Right": ...}`` dict.
         """
         del is_servo  # accepted for signature compatibility with xarm controllers
+        self._check_live()
 
         if isinstance(action, dict):
             for key, value in action.items():
@@ -998,14 +1131,26 @@ class OpenArmArmController:
         else:
             raise ValueError(f"action must be 4x4 or (7,), got {array.shape}")
 
+    def _check_live(self) -> None:
+        """Fail loudly instead of no-op'ing on a controller that was ended.
+
+        After ``end()`` the core's threads are gone, so a setpoint would never
+        be consumed and a recording session would silently produce empty files.
+        """
+        if self._ended:
+            raise RuntimeError("this OpenArmArmController has already been ended")
+
     def reset(self) -> None:
         """Command the ready pose for the arms this controller owns."""
+        self._check_live()
         self._core.reset(self.sides)
 
     def start(self, save_path: str) -> None:
+        self._check_live()
         self._core.start_session(self._session_key, save_path, self.sides)
 
     def stop(self) -> None:
+        self._check_live()
         self._core.stop_session(self._session_key)
 
     def end(self, set_break: bool = False) -> None:

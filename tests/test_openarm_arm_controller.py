@@ -82,6 +82,22 @@ def test_reorder_joint_state_raises_on_length_mismatch():
         reorder_joint_state(["a", "b"], [1.0], ["a"])
 
 
+def test_reorder_joint_state_raises_on_duplicate_names():
+    names = list(OBSERVED_JOINT_STATE_ORDER) + ["openarm_left_joint1"]
+    values = np.zeros(len(names))
+    with pytest.raises(ValueError):
+        reorder_joint_state(names, values, BIMANUAL_ARM_JOINT_NAMES)
+
+
+def sensed_state(q14):
+    """Build a scrambled joint-state message carrying the given 14 arm joints."""
+    by_name = dict(zip(BIMANUAL_ARM_JOINT_NAMES, np.asarray(q14, dtype=np.float64)))
+    for name in HEAD_JOINT_NAMES:
+        by_name[name] = 0.0
+    order = list(OBSERVED_JOINT_STATE_ORDER)
+    return order, np.array([by_name[n] for n in order], dtype=np.float64)
+
+
 # --------------------------------------------------------------------------- #
 # device contract
 # --------------------------------------------------------------------------- #
@@ -376,6 +392,120 @@ def test_end_is_idempotent_and_shuts_the_backend_down():
     controller.end()
     assert backend.shutdown_called >= 1
     assert controller._core.exit_event.is_set()
+
+
+def test_command_is_anchored_on_the_sensed_state_not_the_ready_pose():
+    """The first command must ramp from where the robot is, not from ready."""
+    parked = np.concatenate(
+        [
+            np.array([0.0, -0.6, 0.0, 1.6, 1.2, 0.0, 0.0]),
+            np.array([0.0, 0.6, 0.0, 1.6, -1.2, 0.0, 0.0]),
+        ]
+    )
+    backend = FakeRosBackend()
+    backend.set_joint_state(*sensed_state(parked))
+    controller = OpenArmArmController(
+        side=None, backend=backend, fps=CONTROL_FPS, shared=False
+    )
+    try:
+        assert wait_for(lambda: np.allclose(controller.commanded_joints(), parked, atol=1e-9))
+        # Now command the pose the robot is already holding: the published
+        # command must stay put rather than jumping toward READY_ARM_POSE.
+        pose = controller.get_data(side="left")["position"].copy()
+        controller.move(pose, side="left")
+        assert wait_for(lambda: len(backend.published) > 5)
+        for record in backend.published[:10]:
+            np.testing.assert_allclose(record["positions"], parked, atol=5e-3)
+        assert not np.allclose(parked[:7], READY_ARM_POSE["left"], atol=0.1)
+    finally:
+        controller.end()
+
+
+def test_uncommanded_arm_holds_without_an_unbounded_step():
+    """The idle arm's hold value must go through the velocity clamp too."""
+    parked = np.concatenate(
+        [
+            np.array([0.0, -0.6, 0.0, 1.6, 1.2, 0.0, 0.0]),
+            np.array([0.0, 0.6, 0.0, 1.6, -1.2, 0.0, 0.0]),
+        ]
+    )
+    backend = FakeRosBackend()
+    backend.set_joint_state(*sensed_state(parked))
+    controller = OpenArmArmController(
+        side=None, backend=backend, fps=CONTROL_FPS, shared=False
+    )
+    try:
+        # Only the left arm is ever commanded.
+        pose = controller.get_data(side="left")["position"].copy()
+        pose[2, 3] += 0.03
+        controller.move(pose, side="left")
+        assert wait_for(lambda: len(backend.published) > 15)
+        limits = controller.kin.velocity_limits("right") / CONTROL_FPS
+        records = backend.published[:15]
+        for previous, current in zip(records, records[1:]):
+            delta = np.abs(current["positions"][7:] - previous["positions"][7:])
+            assert np.all(delta <= limits + 1e-9)
+        # the idle arm stayed where it was sensed
+        np.testing.assert_allclose(backend.published[-1]["positions"][7:], parked[7:], atol=1e-6)
+    finally:
+        controller.end()
+
+
+def test_non_finite_joint_action_is_rejected_at_the_api(bimanual):
+    controller, _ = bimanual
+    with pytest.raises(ValueError):
+        controller.move(np.full(7, np.nan), side="left")
+    with pytest.raises(ValueError):
+        controller.move(np.full(14, np.inf))
+
+
+def test_calls_after_end_raise_instead_of_silently_doing_nothing():
+    controller, _ = make_controller(side=None)
+    controller.end()
+    with pytest.raises(RuntimeError):
+        controller.move(np.eye(4), side="left")
+    with pytest.raises(RuntimeError):
+        controller.reset()
+    with pytest.raises(RuntimeError):
+        controller.start("/tmp/should-not-be-created")
+    with pytest.raises(RuntimeError):
+        controller.stop()
+
+
+def test_shared_core_is_keyed_on_behavioural_parameters():
+    """Two controllers with different postures must not silently share a core."""
+    backend = FakeRosBackend()
+    posture_a = {"left": np.zeros(7), "right": np.zeros(7)}
+    posture_b = {"left": np.full(7, 0.2), "right": np.full(7, 0.2)}
+    first = OpenArmArmController(side=None, backend=backend, fps=CONTROL_FPS, posture=posture_a)
+    second = OpenArmArmController(side=None, backend=backend, fps=CONTROL_FPS, posture=posture_b)
+    same = OpenArmArmController(side=None, backend=backend, fps=CONTROL_FPS, posture=posture_a)
+    try:
+        assert first._core is not second._core
+        assert first._core is same._core
+    finally:
+        for controller in (first, second, same):
+            controller.end()
+
+
+def test_recording_survives_a_control_loop_hiccup(tmp_path, bimanual):
+    """A pose action is recorded without the record thread touching kinematics."""
+    controller, _ = bimanual
+    pose = controller.get_data(side="left")["position"].copy()
+    pose[0, 3] += 0.02
+    controller.move(pose, side="left")
+    save_path = os.path.join(str(tmp_path), "arm")
+    controller.start(save_path)
+    time.sleep(0.4)
+    controller.stop()
+
+    actions = np.load(os.path.join(save_path, "action.npy"), allow_pickle=True)
+    assert len(actions) > 0
+    stacked = np.asarray(actions[-1], dtype=np.float64)
+    assert stacked.shape == (2, 4, 4)
+    np.testing.assert_allclose(stacked[0], pose, atol=1e-9)
+    assert controller.stats["record_errors"] == 0
+    assert controller.stats["solve_errors"] == 0
 
 
 def test_control_loop_keeps_its_rate(bimanual):
