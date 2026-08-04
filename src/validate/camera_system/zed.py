@@ -44,6 +44,11 @@ parser.add_argument("--fps", type=int, default=30)
 parser.add_argument("--depth", action="store_true", help="enable the depth pipeline")
 parser.add_argument("--save-depth", action="store_true", help="write 16-bit mm depth PNGs")
 parser.add_argument("--no-preview", action="store_true", help="skip the left-eye MP4")
+parser.add_argument(
+    "--no-svo",
+    action="store_true",
+    help="preview MP4 only -- the cheap mode to fall back to while NVENC is broken",
+)
 parser.add_argument("--preview-scale", type=float, default=0.5)
 parser.add_argument(
     "--strict",
@@ -222,6 +227,7 @@ def main():
             fps=args.fps,
             depth=args.depth or args.save_depth,
             save_depth=args.save_depth,
+            record_svo=not args.no_svo,
             preview_mp4=not args.no_preview,
             preview_scale=args.preview_scale,
         )

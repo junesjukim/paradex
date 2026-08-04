@@ -598,15 +598,58 @@ class RecordingTests(ZedControllerTestCase):
         with open(os.path.join(root, "metadata.json")) as handle:
             metadata = json.load(handle)
         self.assertEqual(metadata["requested_serials"], [ZED_2I_USB3])
+        self.assertEqual(metadata["recorded_serials"], [ZED_2I_USB3])
+        self.assertEqual(metadata["missing_serials"], [])
         camera = metadata["cameras"][ZED_2I_USB3]
         self.assertEqual(camera["config"]["serial"], ZED_2I_USB3)
         self.assertEqual(camera["info"]["resolution"], [160, 120])
-        self.assertIn("calibration", camera["info"])
+        self.assertIn("baseline_m", camera["info"]["calibration"])
         self.assertIn("align_indices", metadata["timestamp_alignment"])
 
         with open(os.path.join(root, ZED_2I_USB3, "stats.json")) as handle:
             stats = json.load(handle)
         self.assertGreater(stats["frames"], 0)
+
+    def test_metadata_records_the_serials_the_sdk_could_not_see(self):
+        self.install_sdk(two_usb3_devices())
+        controller = self.make_controller(
+            serials=list(DEFAULT_ZED_SERIALS), allow_missing=True
+        )
+        root = self.tempdir()
+        controller.start(root)
+        time.sleep(0.1)
+        controller.stop()
+
+        with open(os.path.join(root, "metadata.json")) as handle:
+            metadata = json.load(handle)
+        self.assertEqual(metadata["requested_serials"], list(DEFAULT_ZED_SERIALS))
+        self.assertEqual(metadata["recorded_serials"], [ZED_MINI, ZED_2I_USB3])
+        self.assertEqual(metadata["missing_serials"], [ZED_2I_USB2])
+
+    def test_preview_only_mode_records_without_an_svo(self):
+        self.install_sdk(two_usb3_devices())
+        controller = self.make_controller(
+            serials=[ZED_2I_USB3], record_svo=False, preview_mp4=True
+        )
+        root = self.tempdir()
+        controller.start(root)
+        time.sleep(0.2)
+        controller.stop()
+
+        directory = os.path.join(root, ZED_2I_USB3)
+        self.assertFalse(os.path.exists(os.path.join(directory, "video.svo2")))
+        frames = controller.stats()[ZED_2I_USB3]["frames"]
+        self.assertGreater(frames, 0)
+        self.assertEqual(len(np.load(os.path.join(directory, "timestamp.npy"))), frames)
+        capture = cv2.VideoCapture(os.path.join(directory, "preview.mp4"))
+        try:
+            self.assertEqual(int(capture.get(cv2.CAP_PROP_FRAME_COUNT)), frames)
+        finally:
+            capture.release()
+
+    def test_recording_nothing_at_all_is_rejected(self):
+        with self.assertRaises(ValueError):
+            ZedCameraConfig(serial=ZED_MINI, record_svo=False, preview_mp4=False)
 
     def test_preview_mp4_decodes_with_the_frame_count(self):
         self.install_sdk(two_usb3_devices())

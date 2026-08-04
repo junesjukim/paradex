@@ -73,6 +73,18 @@ early).  Use ``timestamp_sdk_ns`` in preference to ``timestamp``: the host
 stamp includes the grab-return scheduling jitter, the SDK stamp does not.
 Prefer ``max_delta = 1 / (2 * zed_fps)`` so a match can never be more than
 half a ZED frame away.
+
+Accuracy, honestly stated.  The ZEDs free-run, so even a perfect match is on
+average a quarter of a ZED frame period away from the FLIR exposure -- about
+8 ms at 30 fps, and up to 16.7 ms.  On top of that the two pipelines have
+different, roughly constant end-to-end latencies: the FLIR stamp is taken
+when the timestamp monitor receives the frame, while the ZED SDK stamp is
+taken near exposure (measured on this rig, the ZED host stamp lags its own
+SDK stamp by ~31 ms).  ``align_indices`` cannot know that offset.  If you
+need better than tens of milliseconds, measure the constant offset once with
+an event both cameras see -- an LED blink or a fast hand wave -- and pass
+``reference_times + offset``.  Raising the ZED to 60 fps halves the
+free-running term.
 """
 
 from __future__ import annotations
@@ -570,7 +582,9 @@ class _ZedCameraWorker:
             info["calibration"] = {
                 "left": self._intrinsics(getattr(calibration, "left_cam", None)),
                 "right": self._intrinsics(getattr(calibration, "right_cam", None)),
-                "baseline_mm": self._baseline(calibration),
+                # get_camera_baseline() answers in InitParameters.coordinate_units,
+                # which _open sets to METER.
+                "baseline_m": self._baseline(calibration),
             }
         return info
 
@@ -718,8 +732,12 @@ class _ZedCameraWorker:
         )
 
     def _begin_session(self):
-        sl = self._sl
         os.makedirs(self.save_dir, exist_ok=True)
+
+        # Cleared here, in the worker thread, as well as in arm(): that way a
+        # late _end_session from the previous episode can never leave "stopped"
+        # spuriously set for the episode that just started.
+        self.event["stopped"].clear()
 
         self._host_times = []
         self._sdk_times_ns = []
@@ -734,47 +752,65 @@ class _ZedCameraWorker:
         self._svo_compression = None
         self._last_stats = {}
 
-        if self.config.record_svo:
-            self._svo_path = os.path.join(self.save_dir, "video.svo2")
-            self._enable_recording()
+        try:
+            if self.config.record_svo:
+                self._svo_path = os.path.join(self.save_dir, "video.svo2")
+                self._enable_recording()
 
-        if self.config.preview_mp4:
-            width = max(2, int(self.applied_resolution[0] * self.config.preview_scale) // 2 * 2)
-            height = max(2, int(self.applied_resolution[1] * self.config.preview_scale) // 2 * 2)
-            self._preview_size = (width, height)
-            self._preview_path = os.path.join(self.save_dir, "preview.mp4")
-            fourcc = cv2.VideoWriter_fourcc(*self.config.preview_codec)
-            self._preview_writer = cv2.VideoWriter(
-                self._preview_path, fourcc, self.applied_fps or self.config.fps, self._preview_size
-            )
-            if not self._preview_writer.isOpened():
-                self._preview_writer = None
-                raise ZedError(
-                    "failed to open the preview writer for ZED {} at {}".format(
-                        self.name, self._preview_path
-                    )
+            if self.config.preview_mp4:
+                width = max(
+                    2, int(self.applied_resolution[0] * self.config.preview_scale) // 2 * 2
                 )
+                height = max(
+                    2, int(self.applied_resolution[1] * self.config.preview_scale) // 2 * 2
+                )
+                self._preview_size = (width, height)
+                self._preview_path = os.path.join(self.save_dir, "preview.mp4")
+                fourcc = cv2.VideoWriter_fourcc(*self.config.preview_codec)
+                self._preview_writer = cv2.VideoWriter(
+                    self._preview_path,
+                    fourcc,
+                    self.applied_fps or self.config.fps,
+                    self._preview_size,
+                )
+                if not self._preview_writer.isOpened():
+                    raise ZedError(
+                        "failed to open the preview writer for ZED {} at {}".format(
+                            self.name, self._preview_path
+                        )
+                    )
 
-        if self.config.save_depth:
-            os.makedirs(os.path.join(self.save_dir, "depth_mm"), exist_ok=True)
+            if self.config.save_depth:
+                os.makedirs(os.path.join(self.save_dir, "depth_mm"), exist_ok=True)
+        except BaseException:
+            # Half-armed is worse than not armed: release whatever did open so
+            # the next episode starts from a clean slate.
+            self._release_session_sinks()
+            raise
 
         self._session_start_mono = time.monotonic()
         print("[ZedCamera {}] recording to {}".format(self.name, self.save_dir))
 
-    def _end_session(self):
-        self._session_duration = max(0.0, time.monotonic() - self._session_start_mono)
-        self._session_dropped = max(0, self._dropped_count() - self._dropped_at_start)
-
+    def _release_session_sinks(self):
+        """Tear down the SVO recorder and the preview writer. Idempotent."""
         if self._svo_enabled:
             try:
                 self.camera.disable_recording()
             except Exception as exc:
                 print("[ZedCamera {}] disable_recording raised: {}".format(self.name, exc))
             self._svo_enabled = False
-
         if self._preview_writer is not None:
-            self._preview_writer.release()
+            try:
+                self._preview_writer.release()
+            except Exception as exc:
+                print("[ZedCamera {}] preview writer release raised: {}".format(self.name, exc))
             self._preview_writer = None
+
+    def _end_session(self):
+        self._session_duration = max(0.0, time.monotonic() - self._session_start_mono)
+        self._session_dropped = max(0, self._dropped_count() - self._dropped_at_start)
+
+        self._release_session_sinks()
 
         if self.save_dir is not None:
             self._flush_timestamps()
@@ -1110,6 +1146,8 @@ class ZedController:
             ]
 
         requested_serials = [config.serial for config in requested_configs]
+        self.requested_serials = list(requested_serials)
+        self.missing_serials = []
         print(
             "[ZedController] requested serials: {}".format(", ".join(requested_serials))
         )
@@ -1124,6 +1162,7 @@ class ZedController:
         )
 
         missing, report = missing_serial_report(requested_serials, devices)
+        self.missing_serials = list(missing)
         if missing:
             if not self.allow_missing:
                 raise ZedDeviceNotFound(report)
@@ -1379,7 +1418,9 @@ class ZedController:
         metadata = {
             "created": time.time(),
             "sdk_version": self._sdk_version(),
-            "requested_serials": [config.serial for config in self.configs],
+            "requested_serials": list(self.requested_serials),
+            "recorded_serials": [config.serial for config in self.configs],
+            "missing_serials": list(self.missing_serials),
             "enumerated_devices": self.devices,
             "cameras": {
                 worker.name: {
