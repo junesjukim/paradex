@@ -132,20 +132,26 @@ def test_vive_mount_rotation_preserves_existing_right_hand_correction():
     initial[:3, 3] = [0.4, -0.2, 1.1]
     corrected_initial = apply_vive_tracker_mount_rotation(initial)
 
+    # The puck is bolted to the wrist strap 180 degrees out about its own Z
+    # axis, so the correction is Rz(180) = diag(-1, -1, 1) right-multiplied.
+    # It must stay a proper rotation (det == +1); diag(-1, -1, -1) is a
+    # reflection and would silently mirror the whole teleop frame.
+    mount_rotation = np.diag([-1.0, -1.0, 1.0])
+    assert np.linalg.det(mount_rotation) == pytest.approx(1.0)
+
     np.testing.assert_allclose(corrected_initial[:3, 3], initial[:3, 3])
-    np.testing.assert_allclose(
-        corrected_initial[:3, :3],
-        np.diag([-1.0, -1.0, -1.0]),
-    )
+    np.testing.assert_allclose(corrected_initial[:3, :3], mount_rotation)
+    assert np.linalg.det(corrected_initial[:3, :3]) == pytest.approx(1.0)
     for axis in ("x", "y", "z"):
         current = initial.copy()
         current[:3, :3] = _axis_rotation(axis, 0.2)
         corrected_current = apply_vive_tracker_mount_rotation(current)
         np.testing.assert_allclose(
             corrected_current[:3, :3],
-            current[:3, :3] @ np.diag([-1.0, -1.0, -1.0]),
+            current[:3, :3] @ mount_rotation,
             atol=1.0e-8,
         )
+        assert np.linalg.det(corrected_current[:3, :3]) == pytest.approx(1.0)
 
 
 def test_canonical_joint_mapping_matches_live_manus_names():

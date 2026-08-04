@@ -1,0 +1,84 @@
+{
+    "openarm": {
+        "name": "openarm",
+        "param": {
+            "ip": "10.10.0.1",
+            "ros_domain_id": 200,
+            "rmw_implementation": "rmw_cyclonedds_cpp"
+        },
+        "topics": {
+            "arm_trajectory": "/openarm/arm_controller/joint_trajectory",
+            "head_trajectory": "/openarm/head_controller/joint_trajectory",
+            "joint_states": "/openarm/joint_states",
+            "left_hand_command": "/left_hand/position_controller/commands",
+            "right_hand_command": "/right_hand/position_controller/commands"
+        },
+        "comment": "OpenArm NUC. The ROS 2 stack there runs on cyclonedds with ROS_DOMAIN_ID=200; both must match on this workstation for topics to be visible."
+    },
+    "foxglove_bridge": {
+        "name": "foxglove_bridge",
+        "param": {
+            "ip": "10.10.0.1",
+            "port": 8765
+        },
+        "comment": "foxglove_bridge websocket on the OpenArm NUC (ws://10.10.0.1:8765)."
+    },
+    "lichtblick": {
+        "name": "lichtblick",
+        "param": {
+            "ip": "10.10.0.1",
+            "port": 8081
+        },
+        "comment": "Lichtblick web UI served by the OpenArm NUC (http://10.10.0.1:8081)."
+    },
+    "vive": {
+        "name": "vive",
+        "param": {},
+        "topics": {
+            "right_hand": "/vive_trackers/right_hand/pose",
+            "left_hand": "/vive_trackers/left_hand/pose"
+        },
+        "comment": "Vive tracker poses arrive over ROS 2, so there is no host/port to configure - param is empty on purpose."
+    },
+    "manus": {
+        "name": "manus",
+        "param": {},
+        "topics": {
+            "glove_0": "/manus_glove_0",
+            "glove_1": "/manus_glove_1"
+        },
+        "comment": "Manus glove streams arrive over ROS 2; the Left/Right assignment comes from the message side field, not from the topic name."
+    },
+    "realsense_wrist": {
+        "name": "realsense_wrist",
+        "param": {
+            "ip": "10.10.0.1"
+        },
+        "serials": [],
+        "comment": "PLACEHOLDER - two RealSense D405 wrist cameras are attached to the OpenArm NUC and published by ROS there. Their serial numbers and image topic names have not been recorded yet; fill in serials and add a topics block once they have."
+    },
+    "timestamp": {
+        "name": "timestamp",
+        "param": {
+            "cam_type": "aravis",
+            "name": null
+        },
+        "comment": "PLACEHOLDER - TimestampMonitor needs the serial of a hardware-synced machine-vision camera and paraoffice has none installed. Left as null on purpose: TimestampMonitor raises a clear 'Timestamp camera serial name is required' instead of silently monitoring the wrong camera. Set param.name once a sync camera is installed."
+    },
+    "signal_generator": {
+        "name": "UTG900",
+        "param": {
+            "addr": null
+        },
+        "comment": "PLACEHOLDER - no UTGE900 sync signal generator is wired up at paraoffice. Set param.addr to the usbtmc device node (e.g. /dev/usbtmc1) if one is installed."
+    },
+    "ping": 5480,
+    "monitor": 5481,
+    "command": 5482,
+    "connection": 5483,
+    "preview": 5484,
+    "remote_camera": 5563,
+    "remote_data": 5564,
+    "remote_command": 5567,
+    "viser": 5572
+}
