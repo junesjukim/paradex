@@ -13,12 +13,17 @@ Recording format
 ----------------
 Native SVO2 (``camera.enable_recording``) is the default.  An SVO keeps both
 rectified eyes, the factory calibration, the firmware/serial header and the
-IMU stream in one replayable container, and it is encoded by the ZED SDK on
-the GPU (NVENC) so it costs almost nothing on the capture thread.  Depth is
+IMU stream in one replayable container, and when NVENC is available it is
+encoded on the GPU so it costs almost nothing on the capture thread.  Depth is
 therefore *not* computed during capture: replay the SVO offline with any
 ``DEPTH_MODE`` and you get full metric depth, at whatever quality you want,
 without ever having paid for it during teleop.  An optional left-eye MP4 is
 written alongside for quick human inspection.
+
+Compression degrades automatically through ``DEFAULT_SVO_COMPRESSION``.  If
+the hardware encoder refuses to initialize the recorder falls back to
+``LOSSLESS``, which is CPU-side and always works but costs roughly 1 MB per
+HD720 frame (~30 MB/s per camera) instead of a tenth of that.
 
 If ``save_depth`` is enabled the depth frames are written as 16-bit PNGs in
 millimetres (``MEASURE.DEPTH_U16_MM``).  They stay metric.  This module never
@@ -38,6 +43,13 @@ On-disk layout (``start(save_path)``)::
             frame_index.npy           # int64   [N]  0..N-1
             depth_mm/000000.png       # optional, uint16 millimetres
             stats.json
+
+Every one of those arrays has exactly N entries, and entry ``i`` describes SVO
+frame ``i`` and preview frame ``i``.  That is enforced per grab against
+``RecordingStatus.status``: the SDK recorder takes a frame or two to spin up
+and silently omits them from the file, so a frame that was not ingested gets
+no timestamp and no preview frame either.  ``stats()["svo_not_ingested"]``
+counts them.
 
 Timestamp alignment procedure
 -----------------------------
@@ -83,6 +95,14 @@ from paradex.video.util import change_to_h264
 # manager and the validation script agree on a single source of truth; it is
 # never used as an implicit default (see ZedController.__init__).
 DEFAULT_ZED_SERIALS = ("15200224", "36150681", "38895052")
+
+# SVO compression is tried in this order and the first mode the SDK accepts
+# wins.  H264/H265 go through NVENC and are ~10x smaller, but the hardware
+# encoder can refuse to initialize (ZED SDK / NVIDIA driver version skew shows
+# up as "Failed to create encoder ... returned error 8"), so LOSSLESS is kept
+# as a last resort: it is CPU-side and always available, at roughly 1 MB per
+# HD720 frame.
+DEFAULT_SVO_COMPRESSION = ("H264", "H265", "LOSSLESS")
 
 ZED_USB_VENDOR_ID = "2b03"
 USB3_MIN_SPEED_MBPS = 5000
@@ -330,7 +350,7 @@ class ZedCameraConfig:
         depth=False,
         depth_mode="PERFORMANCE",
         record_svo=True,
-        svo_compression="H264",
+        svo_compression=DEFAULT_SVO_COMPRESSION,
         svo_bitrate=0,
         preview_mp4=True,
         preview_scale=0.5,
@@ -348,7 +368,11 @@ class ZedCameraConfig:
         self.depth = bool(depth)
         self.depth_mode = str(depth_mode).upper()
         self.record_svo = bool(record_svo)
-        self.svo_compression = str(svo_compression).upper()
+        if isinstance(svo_compression, str):
+            svo_compression = (svo_compression,)
+        self.svo_compression = tuple(str(mode).upper() for mode in svo_compression)
+        if not self.svo_compression:
+            raise ValueError("svo_compression must name at least one mode")
         self.svo_bitrate = int(svo_bitrate)
         self.preview_mp4 = bool(preview_mp4)
         self.preview_scale = float(preview_scale)
@@ -433,9 +457,12 @@ class _ZedCameraWorker:
         self._preview_size = (0, 0)
         self._svo_path = None
         self._svo_enabled = False
+        self._svo_compression = None
+        self._unsafe_to_close = False
 
         self._total_frames = 0
         self._session_frames = 0
+        self._svo_not_ingested = 0
         self._grab_failures = 0
         self._consecutive_failures = 0
         self._dropped_at_start = 0
@@ -642,6 +669,54 @@ class _ZedCameraWorker:
 
     # -------------------------------------------------------------- recording
 
+    def _enable_recording(self):
+        """Turn on SVO recording, degrading through the compression fallbacks.
+
+        The NVENC-backed modes can refuse to initialize when the ZED SDK and
+        the NVIDIA driver disagree about the encoder API, and the SDK is not
+        robust to that: closing a camera whose encoder failed to initialize
+        segfaults the process, which would take the whole capture down.  So we
+        try each mode in turn, and if every one fails we mark the camera as
+        unsafe to close rather than crashing the episode.
+        """
+        sl = self._sl
+        attempts = []
+        for mode in self.config.svo_compression:
+            try:
+                compression = getattr(sl.SVO_COMPRESSION_MODE, mode)
+            except AttributeError:
+                attempts.append("{}: not offered by this SDK build".format(mode))
+                continue
+
+            params = sl.RecordingParameters()
+            params.video_filename = self._svo_path
+            params.compression_mode = compression
+            params.target_framerate = self.config.fps
+            if self.config.svo_bitrate:
+                params.bitrate = self.config.svo_bitrate
+
+            status = self.camera.enable_recording(params)
+            if status == sl.ERROR_CODE.SUCCESS:
+                self._svo_enabled = True
+                self._svo_compression = mode
+                if attempts:
+                    print(
+                        "[ZedCamera {}] WARNING fell back to SVO compression {} "
+                        "after: {}".format(self.name, mode, "; ".join(attempts))
+                    )
+                return
+            attempts.append("{}: {}".format(mode, status))
+
+        self._unsafe_to_close = True
+        raise ZedError(
+            "could not start SVO recording for ZED {} -> {}; every compression "
+            "mode was refused: {}. The camera will be left open rather than "
+            "closed, because closing a ZED whose hardware encoder failed to "
+            "initialize crashes the SDK.".format(
+                self.name, self._svo_path, "; ".join(attempts)
+            )
+        )
+
     def _begin_session(self):
         sl = self._sl
         os.makedirs(self.save_dir, exist_ok=True)
@@ -650,29 +725,18 @@ class _ZedCameraWorker:
         self._sdk_times_ns = []
         self._monotonic_times = []
         self._session_frames = 0
+        self._svo_not_ingested = 0
         self._grab_failures = 0
         self._consecutive_failures = 0
         self._session_duration = 0.0
         self._session_dropped = 0
         self._dropped_at_start = self._dropped_count()
+        self._svo_compression = None
         self._last_stats = {}
 
         if self.config.record_svo:
             self._svo_path = os.path.join(self.save_dir, "video.svo2")
-            params = sl.RecordingParameters()
-            params.video_filename = self._svo_path
-            params.compression_mode = getattr(sl.SVO_COMPRESSION_MODE, self.config.svo_compression)
-            params.target_framerate = self.config.fps
-            if self.config.svo_bitrate:
-                params.bitrate = self.config.svo_bitrate
-            status = self.camera.enable_recording(params)
-            if status != sl.ERROR_CODE.SUCCESS:
-                raise ZedError(
-                    "enable_recording failed for ZED {} -> {}: {}".format(
-                        self.name, self._svo_path, status
-                    )
-                )
-            self._svo_enabled = True
+            self._enable_recording()
 
         if self.config.preview_mp4:
             width = max(2, int(self.applied_resolution[0] * self.config.preview_scale) // 2 * 2)
@@ -777,9 +841,20 @@ class _ZedCameraWorker:
         self._total_frames += 1
         sdk_ns = int(self.camera.get_timestamp(sl.TIME_REFERENCE.IMAGE).get_nanoseconds())
 
-        if recording:
-            # Appended together and in this order so the four arrays are
-            # always 1:1 with the frames written into the SVO.
+        # RecordingStatus.status reports whether *this* grab actually landed in
+        # the SVO. The SDK recorder needs a frame or two to spin up and those
+        # frames are simply absent from the file, so they must not get a
+        # timestamp either -- otherwise every downstream index is off by the
+        # warm-up count and the whole point of this module is lost.
+        recorded = recording
+        if recording and self._svo_enabled:
+            recorded = bool(self.camera.get_recording_status().status)
+            if not recorded:
+                self._svo_not_ingested += 1
+
+        if recorded:
+            # Appended together and in this order so the four arrays stay 1:1
+            # with the frames written into the SVO.
             self._host_times.append(host_time)
             self._sdk_times_ns.append(sdk_ns)
             self._monotonic_times.append(monotonic)
@@ -789,7 +864,7 @@ class _ZedCameraWorker:
 
         image = None
         depth = None
-        want_image = recording and self.config.preview_mp4
+        want_image = recorded and self.config.preview_mp4
         preview_due = (
             self.config.preview_hz > 0
             and (monotonic - self._last_preview_mono) >= 1.0 / self.config.preview_hz
@@ -801,11 +876,11 @@ class _ZedCameraWorker:
                 self.camera.retrieve_measure(self._depth_mat, sl.MEASURE.DEPTH_U16_MM)
                 depth = np.array(self._depth_mat.get_data(), copy=True)
 
-        if recording and self._preview_writer is not None and image is not None:
+        if want_image and self._preview_writer is not None and image is not None:
             self._preview_writer.write(cv2.resize(image, self._preview_size))
 
         if (
-            recording
+            recorded
             and self.config.save_depth
             and (self._session_frames - 1) % self.config.depth_stride == 0
         ):
@@ -832,11 +907,17 @@ class _ZedCameraWorker:
             if preview_due:
                 self._last_preview_mono = monotonic
 
-        if recording and self._session_frames == 1:
+        if recorded and self._session_frames == 1:
             self.event["ready"].set()
 
     def _close(self):
-        if self.camera is not None:
+        if self.camera is not None and self._unsafe_to_close:
+            print(
+                "[ZedCamera {}] NOT closing the SDK handle: the hardware encoder "
+                "failed to initialize and sl.Camera.close() segfaults in that "
+                "state. Restart the process to release the camera.".format(self.name)
+            )
+        elif self.camera is not None:
             try:
                 self.camera.close()
             except Exception as exc:
@@ -925,10 +1006,12 @@ class _ZedCameraWorker:
             "achieved_fps": round(achieved, 3),
             "sdk_dropped": self._session_dropped,
             "grab_failures": self._grab_failures,
+            "svo_not_ingested": self._svo_not_ingested,
             "timestamp_gap_drops": gap_drops,
             "state": self.state(),
             "error": self.last_error,
             "svo_path": self._svo_path,
+            "svo_compression": self._svo_compression,
             "preview_path": self._preview_path,
         }
         self._last_stats = stats
@@ -967,7 +1050,7 @@ class ZedController:
         depth=False,
         depth_mode="PERFORMANCE",
         record_svo=True,
-        svo_compression="H264",
+        svo_compression=DEFAULT_SVO_COMPRESSION,
         preview_mp4=True,
         preview_scale=0.5,
         preview_hz=10.0,

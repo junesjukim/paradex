@@ -74,6 +74,8 @@ class FakePlan:
         first_frame_delay=0.0,
         always_fail_grab=False,
         raise_after=None,
+        reject_compression=(),
+        svo_warmup_frames=0,
     ):
         self.size = size
         self.fps = fps
@@ -82,6 +84,10 @@ class FakePlan:
         self.first_frame_delay = first_frame_delay
         self.always_fail_grab = always_fail_grab
         self.raise_after = raise_after
+        self.reject_compression = tuple(reject_compression)
+        # The real SDK recorder omits its first frames from the SVO; those
+        # grabs come back with RecordingStatus.status == False.
+        self.svo_warmup_frames = svo_warmup_frames
 
 
 class FakeTimestamp:
@@ -133,6 +139,13 @@ class FakeCameraConfiguration:
         self.calibration_parameters = FakeCalibration(width, height)
 
 
+class FakeRecordingStatus:
+    def __init__(self, status):
+        self.status = status
+        self.number_frames_ingested = 0
+        self.number_frames_encoded = 0
+
+
 class FakeCameraInformation:
     def __init__(self, serial, model, width, height, fps):
         self.serial_number = serial
@@ -147,6 +160,7 @@ def make_fake_sl(devices, plans=None):
     sdk.plans = dict(plans or {})
     sdk.opened_serials = []
     sdk.closed_serials = []
+    sdk.cameras = []
 
     sdk.ERROR_CODE = FakeEnumGroup("SUCCESS", "FAILURE", "CAMERA_NOT_DETECTED")
     sdk.RESOLUTION = FakeEnumGroup("AUTO", "HD2K", "HD1080", "HD720", "VGA", "SVGA", "HD1200")
@@ -196,6 +210,11 @@ def make_fake_sl(devices, plans=None):
             self.svo_handle = None
             self.svo_path = None
             self.closed = False
+            self.compression_mode = None
+            self.ingested_this_grab = False
+            self.svo_frames_seen = 0
+            self.svo_frames_written = 0
+            sdk.cameras.append(self)
 
         @staticmethod
         def get_device_list():
@@ -246,9 +265,16 @@ def make_fake_sl(devices, plans=None):
                 time.sleep(plan.first_frame_delay)
             self.frames += 1
             if self.recording and self.svo_handle is not None:
-                self.svo_handle.write(b"\x00" * 16)
-                self.svo_handle.flush()
+                self.ingested_this_grab = self.svo_frames_seen >= plan.svo_warmup_frames
+                self.svo_frames_seen += 1
+                if self.ingested_this_grab:
+                    self.svo_handle.write(b"\x00" * 16)
+                    self.svo_handle.flush()
+                    self.svo_frames_written += 1
             return sdk.ERROR_CODE.SUCCESS
+
+        def get_recording_status(self):
+            return FakeRecordingStatus(self.ingested_this_grab)
 
         def get_timestamp(self, reference):
             return FakeTimestamp(time.time() * 1e9)
@@ -267,13 +293,20 @@ def make_fake_sl(devices, plans=None):
             return sdk.ERROR_CODE.SUCCESS
 
         def enable_recording(self, params):
+            if params.compression_mode.name in self.plan.reject_compression:
+                return sdk.ERROR_CODE.FAILURE
             self.svo_path = params.video_filename
             self.svo_handle = open(self.svo_path, "wb")
             self.recording = True
+            self.compression_mode = params.compression_mode.name
+            self.ingested_this_grab = False
+            self.svo_frames_seen = 0
+            self.svo_frames_written = 0
             return sdk.ERROR_CODE.SUCCESS
 
         def disable_recording(self):
             self.recording = False
+            self.ingested_this_grab = False
             if self.svo_handle is not None:
                 self.svo_handle.close()
                 self.svo_handle = None
@@ -518,6 +551,37 @@ class RecordingTests(ZedControllerTestCase):
             # Same clock domain as the FLIR array's raw/timestamps/timestamp.npy.
             self.assertLess(abs(sdk_ns[0] / 1e9 - host[0]), 1.0, name)
 
+    def test_frames_the_svo_recorder_skipped_get_no_timestamp(self):
+        # The real SDK omits its first grabs from the SVO. If those frames
+        # still got a timestamp every downstream index would be shifted.
+        sdk = self.install_sdk(
+            two_usb3_devices(),
+            plans={ZED_2I_USB3: FakePlan(svo_warmup_frames=2)},
+        )
+        controller = self.make_controller(serials=[ZED_2I_USB3], preview_mp4=True)
+        root = self.tempdir()
+
+        controller.start(root)
+        time.sleep(0.3)
+        controller.stop()
+
+        camera = next(c for c in sdk.cameras if c.serial == ZED_2I_USB3)
+        stats = controller.stats()[ZED_2I_USB3]
+        stamps = np.load(os.path.join(root, ZED_2I_USB3, "timestamp.npy"))
+
+        self.assertEqual(stats["svo_not_ingested"], 2)
+        self.assertEqual(stats["frames"], camera.svo_frames_written)
+        self.assertEqual(len(stamps), camera.svo_frames_written)
+        self.assertEqual(camera.svo_frames_seen, camera.svo_frames_written + 2)
+
+        capture = cv2.VideoCapture(os.path.join(root, ZED_2I_USB3, "preview.mp4"))
+        try:
+            self.assertEqual(
+                int(capture.get(cv2.CAP_PROP_FRAME_COUNT)), camera.svo_frames_written
+            )
+        finally:
+            capture.release()
+
     def test_svo_and_metadata_are_written(self):
         self.install_sdk(two_usb3_devices())
         controller = self.make_controller(serials=[ZED_2I_USB3])
@@ -589,6 +653,47 @@ class RecordingTests(ZedControllerTestCase):
     def test_save_depth_without_depth_is_rejected(self):
         with self.assertRaises(ValueError):
             ZedCameraConfig(serial=ZED_MINI, depth=False, save_depth=True)
+
+    def test_svo_compression_degrades_when_the_encoder_refuses(self):
+        # NVENC really does refuse to initialize on some SDK/driver pairs.
+        self.install_sdk(
+            two_usb3_devices(),
+            plans={ZED_2I_USB3: FakePlan(reject_compression=("H264", "H265"))},
+        )
+        controller = self.make_controller(serials=[ZED_2I_USB3])
+        root = self.tempdir()
+
+        controller.start(root)
+        time.sleep(0.15)
+        controller.stop()
+
+        self.assertEqual(controller.stats()[ZED_2I_USB3]["svo_compression"], "LOSSLESS")
+        self.assertTrue(os.path.exists(os.path.join(root, ZED_2I_USB3, "video.svo2")))
+
+    def test_svo_failure_when_every_compression_mode_is_refused(self):
+        self.install_sdk(
+            two_usb3_devices(),
+            plans={
+                ZED_2I_USB3: FakePlan(reject_compression=("H264", "H265", "LOSSLESS"))
+            },
+        )
+        controller = self.make_controller(serials=[ZED_2I_USB3])
+        with self.assertRaises(ZedError) as ctx:
+            controller.start(self.tempdir())
+        message = str(ctx.exception)
+        self.assertIn("H264", message)
+        self.assertIn("LOSSLESS", message)
+
+    def test_a_single_compression_mode_can_be_pinned(self):
+        self.install_sdk(two_usb3_devices())
+        controller = self.make_controller(
+            serials=[ZED_2I_USB3], svo_compression="LOSSLESS"
+        )
+        root = self.tempdir()
+        controller.start(root)
+        time.sleep(0.1)
+        controller.stop()
+        self.assertEqual(controller.stats()[ZED_2I_USB3]["svo_compression"], "LOSSLESS")
 
     def test_stats_report_fps_and_drops(self):
         self.install_sdk(two_usb3_devices())
