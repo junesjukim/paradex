@@ -82,7 +82,11 @@ def pose_to_matrix(pose, allow_invalid_orientation=False):
 
 
 def apply_vive_tracker_mount_rotation(transform):
-    """Rotate the tracker frame 180 degrees about its local upward (Y) axis."""
+    """Rotate the tracker frame 180 degrees about its own local Z axis.
+
+    diag(-1, -1, 1) right-multiplied is a 180 deg spin about Z (det = +1), not
+    about Y as this docstring previously claimed.
+    """
     corrected = transform.copy()
     corrected[:3, :3] = (
         corrected[:3, :3] @ _VIVE_TRACKER_TO_WRIST_ROTATION
