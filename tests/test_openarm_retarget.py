@@ -11,11 +11,20 @@ import pytest
 
 from paradex.retargetor.unimanual import (
     _ARM_FRAME_ALIASES,
+    _ERGONOMICS_HANDS,
+    _HAND_RETARGETORS,
     _SUPPORTED_ARMS,
     Retargetor,
     _arm_frame_name,
+    _resolve_hand,
 )
-from paradex.transforms.coordinate import DEVICE2GLOBAL, DEVICE2WRIST
+from paradex.transforms.coordinate import (
+    DEVICE2GLOBAL,
+    DEVICE2WRIST,
+    _DEVICE_AXES,
+    _axes,
+    _build_device2wrist,
+)
 
 OPENARM_NAMES = ("openarm", "openarm_v10")
 
@@ -33,6 +42,24 @@ def rotation_y(angle):
 def rotation_z(angle):
     cos, sin = np.cos(angle), np.sin(angle)
     return np.array([[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]])
+
+
+def axis_angle_rotation(axis, angle):
+    """Rodrigues: rotation by `angle` about a unit `axis`, right-hand rule."""
+    axis = np.asarray(axis, dtype=np.float64)
+    axis = axis / np.linalg.norm(axis)
+    skew = np.array(
+        [
+            [0.0, -axis[2], axis[1]],
+            [axis[2], 0.0, -axis[0]],
+            [-axis[1], axis[0], 0.0],
+        ]
+    )
+    return (
+        np.eye(3)
+        + np.sin(angle) * skew
+        + (1.0 - np.cos(angle)) * (skew @ skew)
+    )
 
 
 def make_pose(rotation=None, translation=(0.0, 0.0, 0.0)):
@@ -95,39 +122,39 @@ def test_openarm_device2wrist_keys_exist():
 
 
 @pytest.mark.parametrize(
-    "key, expected_det",
-    [
-        ("openarm_vive_Right", 1.0),
-        ("openarm_vive_Left", -1.0),
-        ("openarm_Right", 1.0),
-        ("openarm_Left", -1.0),
-    ],
+    "key",
+    ["openarm_vive_Right", "openarm_vive_Left", "openarm_Right", "openarm_Left"],
 )
-def test_openarm_device2wrist_determinants(key, expected_det):
-    """Right entries are proper rotations; left entries are deliberate mirrors.
+def test_openarm_device2wrist_are_all_proper_rotations(key):
+    """All four OpenArm entries must have det = +1.
 
-    A future edit that silently makes the left entry proper (or the right entry
-    improper) would break the conjugation identity, so pin both.
+    det(D2W) = handedness(device triad) * handedness(robot triad). OpenArm's
+    left hand_base_link frame is itself anatomically mirrored (+Y is ulnar on
+    the left, radial on the right), so the robot-side flip cancels the human-side
+    one. Copying xarm's det = -1 here would double-count the chirality flip and
+    invert two of the three left-wrist rotation axes.
     """
     rotation = DEVICE2WRIST[key][:3, :3]
-    assert np.linalg.det(rotation) == pytest.approx(expected_det)
+    assert np.linalg.det(rotation) == pytest.approx(1.0)
     np.testing.assert_allclose(rotation.T @ rotation, np.eye(3), atol=1e-12)
 
 
-def test_openarm_left_is_the_mirrored_counterpart_of_right():
-    # VIVE path mirrors the palm-normal row, exactly as the xarm VIVE pair does.
-    np.testing.assert_allclose(
-        DEVICE2WRIST["openarm_vive_Left"][:3, :3],
-        np.diag([1.0, 1.0, -1.0]) @ DEVICE2WRIST["openarm_vive_Right"][:3, :3],
-    )
+def test_xarm_entries_keep_their_deliberate_mirror():
+    """Regression guard: xarm is NOT openarm.
+
+    Both xarm arms are identical robots, so the left tool frame uses the same
+    convention as the right (defined off a right hand). Asking a left hand to
+    match it needs a genuine reflection, hence det = -1. That is correct and
+    rig-validated; this test exists so the openarm fix is never "helpfully"
+    propagated onto xarm.
+    """
+    assert np.linalg.det(DEVICE2WRIST["xarm_vive_Right"][:3, :3]) == pytest.approx(1.0)
+    assert np.linalg.det(DEVICE2WRIST["xarm_vive_Left"][:3, :3]) == pytest.approx(-1.0)
+    assert np.linalg.det(DEVICE2WRIST["xarm_Right"][:3, :3]) == pytest.approx(1.0)
+    assert np.linalg.det(DEVICE2WRIST["xarm_Left"][:3, :3]) == pytest.approx(-1.0)
     np.testing.assert_allclose(
         DEVICE2WRIST["xarm_vive_Left"][:3, :3],
         np.diag([1.0, 1.0, -1.0]) @ DEVICE2WRIST["xarm_vive_Right"][:3, :3],
-    )
-    # XSens path mirrors the forward row, exactly as the xarm XSens pair does.
-    np.testing.assert_allclose(
-        DEVICE2WRIST["openarm_Left"][:3, :3],
-        np.diag([1.0, -1.0, 1.0]) @ DEVICE2WRIST["openarm_Right"][:3, :3],
     )
     np.testing.assert_allclose(
         DEVICE2WRIST["xarm_Left"][:3, :3],
@@ -135,24 +162,72 @@ def test_openarm_left_is_the_mirrored_counterpart_of_right():
     )
 
 
-def test_openarm_vive_right_matches_the_documented_axis_correspondence():
-    """Row i of D2W is device axis i written in robot wrist coordinates.
+@pytest.mark.parametrize(
+    "key, expected",
+    [
+        # Row i = device axis i expressed in robot wrist coordinates.
+        # Device (VIVE): +X radial, +Y forward, +Z palm-out (right) / palm-in (left).
+        # hand_base_link: +X palm-out, +Y radial (right) / ulnar (left), +Z forward.
+        ("openarm_vive_Right", [[0.0, 1, 0], [0, 0, 1], [1, 0, 0]]),
+        ("openarm_vive_Left", [[0.0, -1, 0], [0, 0, 1], [-1, 0, 0]]),
+        # Device (XSens): its left segment frame mirrors in forward, not palm.
+        ("openarm_Right", [[0.0, 1, 0], [0, 0, 1], [1, 0, 0]]),
+        ("openarm_Left", [[0.0, -1, 0], [0, 0, -1], [1, 0, 0]]),
+    ],
+)
+def test_openarm_device2wrist_matches_the_documented_axis_correspondence(key, expected):
+    np.testing.assert_allclose(DEVICE2WRIST[key][:3, :3], expected, atol=1e-12)
 
-    Device frame: +X radial, +Y forward (fingertips), +Z palm-normal-out.
-    hand_base_link frame: +X palm-normal-out, +Y radial, +Z forward.
-    """
-    rotation = DEVICE2WRIST["openarm_vive_Right"][:3, :3]
-    np.testing.assert_allclose(rotation[0], [0.0, 1.0, 0.0])  # radial   -> +Y
-    np.testing.assert_allclose(rotation[1], [0.0, 0.0, 1.0])  # forward  -> +Z
-    np.testing.assert_allclose(rotation[2], [1.0, 0.0, 0.0])  # palm-out -> +X
 
-    # Cross-check against the rig-validated xarm entry: the xarm tool frame is
-    # the openarm hand frame rotated by -90 deg about the shared forward axis.
+def test_openarm_vive_right_cross_checks_against_xarm():
+    """The xarm tool frame is the openarm hand frame spun -90 deg about forward."""
     np.testing.assert_allclose(
         DEVICE2WRIST["xarm_vive_Right"][:3, :3] @ rotation_z(-np.pi / 2.0),
-        rotation,
+        DEVICE2WRIST["openarm_vive_Right"][:3, :3],
         atol=1e-12,
     )
+
+
+def test_derivation_machinery_reproduces_the_rig_validated_xarm_entries():
+    """The strongest check available without hardware.
+
+    Feed the *xarm* tool axes through the same _build_device2wrist derivation
+    used for OpenArm. If the device-frame convention in coordinate.py is right,
+    this must reproduce the committed, rig-validated xarm entries exactly --
+    det = -1 included, which we never asked for anywhere.
+    """
+    xarm_axes = {
+        # xarm tool convention, defined off a right hand:
+        # +X radial, +Y palm-in, +Z forward. Both arms use it, unmirrored.
+        side: _axes(side, "radial", "-palm_out", "forward")
+        for side in ("Right", "Left")
+    }
+    for key, device_axes in _DEVICE_AXES.items():
+        side = "Left" if key.endswith("Left") else "Right"
+        derived = _build_device2wrist(device_axes, xarm_axes[side])
+        np.testing.assert_allclose(
+            derived[:3, :3],
+            DEVICE2WRIST[f"xarm_{key}"][:3, :3],
+            atol=1e-12,
+            err_msg=f"derivation disagrees with committed xarm_{key}",
+        )
+
+
+def test_both_hands_map_every_device_axis_to_the_same_physical_direction():
+    """True mimicry, not mirroring: this is what det = +1 buys us.
+
+    Device X is the radial direction on both hands, so it must land on the
+    robot's radial axis on both hands (+Y on the right, -Y on the left, because
+    the left hand_base_link +Y is ulnar). Likewise forward -> +Z on both.
+    """
+    for key in ("openarm_vive_Right", "openarm_vive_Left"):
+        rotation = DEVICE2WRIST[key][:3, :3]
+        radial_sign = 1.0 if key.endswith("Right") else -1.0
+        np.testing.assert_allclose(rotation[0], [0.0, radial_sign, 0.0], atol=1e-12)
+        np.testing.assert_allclose(rotation[1], [0.0, 0.0, 1.0], atol=1e-12)
+        # Device Z is palm-out on the right and palm-in on the left, and the
+        # robot +X is palm-out on both, so the sign flips here too.
+        np.testing.assert_allclose(rotation[2], [radial_sign, 0.0, 0.0], atol=1e-12)
 
 
 @pytest.mark.parametrize("key", ["openarm_vive_Right", "openarm_vive_Left",
@@ -246,6 +321,47 @@ def test_xarm_frames_are_untouched_by_the_openarm_change():
         retargetor.device2wrist["Left"], DEVICE2WRIST["xarm_vive_Left"]
     )
     np.testing.assert_array_equal(retargetor.device2global, DEVICE2GLOBAL["xarm"])
+
+
+def test_openarm_hand_retargetor_integration_points():
+    """The wiring the OpenArm hand retargetor needs from this module.
+
+    Its own module ships separately, so registration is a defensive import; the
+    module must import cleanly whether or not it is present. What is pinned here
+    is the wiring that does not depend on it existing.
+    """
+    # It consumes the MANUS ergonomics dict (name -> degrees), like inspire.
+    assert "openarm_rh56f1" in _ERGONOMICS_HANDS
+    assert "inspire" in _ERGONOMICS_HANDS and "inspire_dftp" in _ERGONOMICS_HANDS
+    # It is chirality-aware, so _resolve_hand must bind is_right.
+    if "openarm_rh56f1" in _HAND_RETARGETORS:
+        left = _resolve_hand("openarm_rh56f1", is_right=False)
+        right = _resolve_hand("openarm_rh56f1", is_right=True)
+        assert left.keywords["is_right"] is False
+        assert right.keywords["is_right"] is True
+    else:
+        # Not merged yet: the name must still be rejected cleanly, not crash.
+        with pytest.raises(ValueError, match="Invalid hand name"):
+            _resolve_hand("openarm_rh56f1")
+
+
+def test_inspire_thumb_lock_is_not_applied_to_openarm_rh56f1():
+    """The lock uses Inspire's raw 0-1000 register units.
+
+    The OpenArm hand retargetor emits radians, so extending the lock to it would
+    corrupt the command. Guard the source directly, since the retargetor module
+    may not be present to exercise it end to end.
+    """
+    import inspect
+
+    from paradex.retargetor import unimanual
+
+    source = inspect.getsource(unimanual.Retargetor.get_action)
+    for line in source.splitlines():
+        if ">= 600.0" in line or "[4] = 1000.0" in line:
+            assert "openarm" not in line, line
+    # And the gate itself is still the literal Inspire-only tuple.
+    assert source.count('("inspire", "inspire_dftp")') == 2
 
 
 @pytest.mark.parametrize("hand_side", ["Right", "Bimanual"])
@@ -487,42 +603,58 @@ def test_translation_is_independent_of_rotation():
     np.testing.assert_allclose(flat[:3, 3], home[:3, 3] + offset, atol=1e-12)
 
 
-def test_left_and_right_commanded_rotations_are_mirror_images():
-    """Same human input, both sides: the left command mirrors the right one."""
-    right = Retargetor(arm_name="openarm", hand_side="Right", teleop_name="vive")
-    left = Retargetor(arm_name="openarm", hand_side="Left", teleop_name="vive")
-    for retargetor in (right, left):
-        retargetor.start(np.eye(4))
+@pytest.mark.parametrize(
+    "device_axis, expected_robot_axis",
+    [
+        # Human rolls about the fingertip (forward) axis -> the robot wrist rolls
+        # about its own forward axis (+Z_hand), same angle, same sense, both sides.
+        ((0.0, 1.0, 0.0), {"Right": (0.0, 0.0, 1.0), "Left": (0.0, 0.0, 1.0)}),
+        # Human rotates about the radial axis -> robot rotates about its own
+        # radial axis: +Y_hand on the right, -Y_hand on the left (left +Y is ulnar).
+        ((1.0, 0.0, 0.0), {"Right": (0.0, 1.0, 0.0), "Left": (0.0, -1.0, 0.0)}),
+    ],
+)
+@pytest.mark.parametrize("hand_side", ["Right", "Left"])
+def test_named_physical_axis_rotations_land_on_the_matching_robot_axis(
+    hand_side, device_axis, expected_robot_axis
+):
+    """The physical invariant the D2W entries exist to guarantee.
 
-    anchor = make_pose()
-    right.get_action(frame(Right=anchor))
-    left.get_action(frame(Left=anchor))
-
-    human = rotation_x(np.deg2rad(140.0)) @ rotation_z(np.deg2rad(-100.0))
-    right_action, _ = right.get_action(frame(Right=make_pose(human)))
-    left_action, _ = left.get_action(frame(Left=make_pose(human)))
-
-    np.testing.assert_allclose(
-        left_action[:3, :3],
-        DEVICE2WRIST["openarm_vive_Left"][:3, :3].T
-        @ human
-        @ DEVICE2WRIST["openarm_vive_Left"][:3, :3],
-        atol=1e-12,
+    This is the test that actually catches a wrong left-hand entry: it is
+    derived from the *physical* axis correspondence, not re-derived from the
+    same table it is checking.
+    """
+    retargetor = Retargetor(
+        arm_name="openarm", hand_side=hand_side, teleop_name="vive"
     )
-    # Both commands rotate by the same angle; only the sense differs.
-    assert rotation_angle(left_action[:3, :3]) == pytest.approx(
-        rotation_angle(right_action[:3, :3]), abs=1e-9
+    retargetor.start(np.eye(4))
+    retargetor.get_action(frame(**{hand_side: make_pose()}))
+
+    angle = np.deg2rad(75.0)
+    axis = np.array(device_axis)
+    human = axis_angle_rotation(axis, angle)
+    action, _ = retargetor.get_action(frame(**{hand_side: make_pose(human)}))
+
+    expected = axis_angle_rotation(
+        np.array(expected_robot_axis[hand_side]), angle
     )
-    assert np.linalg.det(left_action[:3, :3]) == pytest.approx(1.0)
-    assert not np.allclose(left_action[:3, :3], right_action[:3, :3])
+    np.testing.assert_allclose(action[:3, :3], expected, atol=1e-12)
+    assert rotation_angle(action[:3, :3]) == pytest.approx(angle, abs=1e-9)
 
 
-def test_long_trajectory_has_no_drift_nan_or_denormalisation():
-    """Streaming many frames must not accumulate error or produce NaN."""
+def test_long_trajectory_reproduces_every_frame_exactly():
+    """Streaming: every single frame must round-trip exactly.
+
+    The per-frame round-trip is what catches a dead-band / hysteresis / rate
+    limiter, which a "large rotation from the anchor" test cannot see: the
+    increments here are small, so a 2 deg dead-band would silently hold the
+    previous command and every det/orthonormality/NaN check would still pass.
+    """
     retargetor = Retargetor(
         arm_name="openarm", hand_side="Bimanual", teleop_name="vive"
     )
     retargetor.start({"Left": np.eye(4), "Right": np.eye(4)})
+    anchor = None
 
     for step in range(400):
         angle = np.deg2rad(180.0) * np.sin(step / 40.0)
@@ -530,11 +662,25 @@ def test_long_trajectory_has_no_drift_nan_or_denormalisation():
             rotation_x(angle) @ rotation_z(angle / 2.0),
             (0.3 * np.sin(step / 25.0), 0.2 * np.cos(step / 30.0), 0.01 * step),
         )
+        if anchor is None:
+            anchor = pose.copy()
         left, right, _, _ = retargetor.get_action(frame(Left=pose, Right=pose))
-        for action in (left, right):
+        for side, action in (("Left", left), ("Right", right)):
             assert np.isfinite(action).all()
             assert np.linalg.det(action[:3, :3]) == pytest.approx(1.0, abs=1e-9)
             np.testing.assert_allclose(
                 action[:3, :3].T @ action[:3, :3], np.eye(3), atol=1e-9
             )
             np.testing.assert_array_equal(action[3], [0.0, 0.0, 0.0, 1.0])
+
+            # Exact per-frame pass-through, rotation and translation.
+            device2wrist = retargetor.device2wrist[side][:3, :3]
+            recovered = device2wrist @ action[:3, :3] @ device2wrist.T
+            np.testing.assert_allclose(
+                recovered,
+                np.linalg.inv(anchor[:3, :3]) @ pose[:3, :3],
+                atol=1e-12,
+            )
+            np.testing.assert_allclose(
+                action[:3, 3], pose[:3, 3] - anchor[:3, 3], atol=1e-12
+            )

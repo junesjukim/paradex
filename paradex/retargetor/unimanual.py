@@ -27,6 +27,22 @@ _HAND_RETARGETORS = {
     "wuji_hybrid": wuji_hybrid,
 }
 
+# The OpenArm hand retargetor ships in a separate change. Register it when it is
+# present and stay silent when it is not, so this module keeps importing either
+# way. Do NOT make this a hard top-level import.
+try:
+    from paradex.retargetor.openarm_hand import (
+        register_openarm_hand_retargetors,
+    )
+except ImportError:
+    pass
+else:
+    register_openarm_hand_retargetors(_HAND_RETARGETORS)
+
+# Hands whose retargetor consumes the MANUS ergonomics dict (name -> degrees)
+# rather than reconstructing angles from joint positions.
+_ERGONOMICS_HANDS = ("inspire", "inspire_dftp", "openarm_rh56f1")
+
 
 # Arm names accepted by Retargetor. ``None`` means "hand only, no arm".
 _SUPPORTED_ARMS = (None, "xarm", "franka", "openarm", "openarm_v10")
@@ -52,7 +68,7 @@ def _resolve_hand(name, is_right=True, scale=1.0):
         return partial(fn, is_right=is_right, scale=scale)
     if name in ("inspire", "inspire_dftp"):
         return partial(fn, is_right=is_right)
-    if name == "inspire_f1":
+    if name in ("inspire_f1", "openarm_rh56f1"):
         return partial(fn, is_right=is_right)
     return fn
 
@@ -176,12 +192,12 @@ class Retargetor(): # Input is only from Xsens
             right_name = self.hand_name_right or self.hand_name
             left_kwargs = (
                 {"ergonomics": ergonomics.get("Left")}
-                if left_name in ("inspire", "inspire_dftp")
+                if left_name in _ERGONOMICS_HANDS
                 else {}
             )
             right_kwargs = (
                 {"ergonomics": ergonomics.get("Right")}
-                if right_name in ("inspire", "inspire_dftp")
+                if right_name in _ERGONOMICS_HANDS
                 else {}
             )
             hand_action_left = (
@@ -195,6 +211,10 @@ class Retargetor(): # Input is only from Xsens
                 else None
             )
 
+            # Inspire-only thumb lock. Deliberately NOT extended to
+            # openarm_rh56f1: these magic numbers are Inspire's raw 0-1000
+            # register units, while the openarm hand retargetor emits radians,
+            # so applying the lock there would corrupt the command.
             if (
                 left_name in ("inspire", "inspire_dftp")
                 and hand_action_left[5] >= 600.0
@@ -212,7 +232,7 @@ class Retargetor(): # Input is only from Xsens
 
             if self.hand_retargetor is not None:
                 kwargs = {}
-                if self.hand_name in ("inspire", "inspire_dftp"):
+                if self.hand_name in _ERGONOMICS_HANDS:
                     kwargs["ergonomics"] = data.get("ergonomics", {}).get(
                         self.hand_side
                     )

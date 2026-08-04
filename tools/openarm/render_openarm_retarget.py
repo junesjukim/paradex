@@ -167,15 +167,17 @@ def print_stats(human_poses, retargetor, home_pose, commanded,
     print("\n[1] translation range per axis (metres) -- must match exactly")
     human_t = human[:, :3, 3] - anchor[:3, 3]
     robot_t = robot[:, :3, 3] - home_pose[:3, 3]
-    worst_translation = 0.0
+    # Per-FRAME error, not a min/max range comparison: a symmetric range would
+    # hide a sign flip or an axis swap entirely.
+    per_frame_error = np.abs(robot_t - human_t)
+    worst_translation = float(per_frame_error.max())
     for axis in range(3):
         h_lo, h_hi = human_t[:, axis].min(), human_t[:, axis].max()
         r_lo, r_hi = robot_t[:, axis].min(), robot_t[:, axis].max()
-        error = max(abs(h_lo - r_lo), abs(h_hi - r_hi))
-        worst_translation = max(worst_translation, error)
         print(f"    {AXIS_LABELS[axis]}: human [{h_lo:+.6f}, {h_hi:+.6f}]   "
-              f"robot [{r_lo:+.6f}, {r_hi:+.6f}]   err {error:.3e}")
-    print(f"    worst translation range error: {worst_translation:.3e}"
+              f"robot [{r_lo:+.6f}, {r_hi:+.6f}]   "
+              f"max per-frame err {per_frame_error[:, axis].max():.3e}")
+    print(f"    worst per-frame translation error: {worst_translation:.3e}"
           f"   {'OK' if worst_translation < 1e-12 else 'FAIL'}")
 
     # --- rotation: undo the conjugation, must recover the input exactly ---
@@ -220,10 +222,17 @@ def print_stats(human_poses, retargetor, home_pose, commanded,
     # --- clutch -----------------------------------------------------------
     print("\n[4] clutch (pause -> resume must not jump)")
     pause_indices = [i for i, flag in enumerate(paused_flags) if flag]
+    clutch_ok = False
     if not pause_indices:
-        print("    no pause in this run")
-        jump_t = jump_r = 0.0
+        # Not a pass: the clutch was never exercised, so nothing was proven.
+        print("    FAIL: no pause in this run -- lower --pause-at or raise --frames")
+        jump_t = jump_r = float("inf")
+    elif pause_indices[0] == 0 or pause_indices[-1] + 1 >= len(paused_commanded):
+        print("    FAIL: the pause window touches an end of the run, so there is"
+              " no before/after pair -- adjust --pause-at / --frames")
+        jump_t = jump_r = float("inf")
     else:
+        clutch_ok = True
         last_paused = pause_indices[-1]
         before = paused_commanded[pause_indices[0] - 1]
         after = paused_commanded[last_paused + 1]
@@ -256,6 +265,7 @@ def print_stats(human_poses, retargetor, home_pose, commanded,
         and max_residual_deg < 1e-6
         and det_error < 1e-9
         and nan_count == 0
+        and clutch_ok
         and jump_t < 1e-12
         and jump_r < 1e-9
     )
