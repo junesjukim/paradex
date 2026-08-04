@@ -155,8 +155,65 @@ def button_commands(layout):
     return commands
 
 
+def validate_layout(layout):
+    """Return a list of problems with ``layout``.  Empty list == valid.
+
+    This mirrors the granular tests below, but as one reusable function so the
+    mutation tests in ``TestValidatorCatchesBreakage`` can prove the checks
+    actually fire on a broken layout rather than passing vacuously.
+    """
+    problems = []
+    try:
+        referenced = collect_panel_ids(layout)
+    except AssertionError as exc:
+        return ["malformed layout tree: %s" % exc]
+
+    config = layout.get("configById", {})
+    for pid in sorted(set(referenced) - set(config)):
+        problems.append("missing config: %s" % pid)
+    for pid in sorted(set(config) - set(referenced)):
+        problems.append("orphan config: %s" % pid)
+    for pid in sorted({pid for pid in referenced if referenced.count(pid) > 1}):
+        problems.append("duplicate panel: %s" % pid)
+    for pid in sorted(set(referenced) | set(config)):
+        if "!" not in pid or not pid.split("!", 1)[1]:
+            problems.append("malformed panel id: %s" % pid)
+        elif panel_type(pid) not in KNOWN_PANEL_TYPES:
+            problems.append("unknown panel type: %s" % pid)
+        elif panel_type(pid) in BANNED_PANEL_TYPES:
+            problems.append("banned panel type: %s" % pid)
+
+    for pid, panel in sorted(publish_panels(layout).items()):
+        if panel.get("datatype") != STRING_MSG_TYPE:
+            problems.append("bad datatype: %s" % pid)
+            continue
+        try:
+            payload = json.loads(panel.get("value", ""))
+        except (TypeError, ValueError) as exc:
+            problems.append("unparseable value: %s (%s)" % (pid, exc))
+            continue
+        if not isinstance(payload, dict) or set(payload) != {"data"}:
+            problems.append("payload does not match %s: %s" % (STRING_MSG_TYPE, pid))
+            continue
+        if not isinstance(payload["data"], str):
+            problems.append("payload 'data' is not a string: %s" % pid)
+            continue
+        if panel.get("topicName") == CMD_TOPIC:
+            parsed = parse_command(payload["data"])
+            if parsed.error is not None:
+                problems.append("bridge rejects %s command: %s" % (pid, parsed.error))
+    return problems
+
+
 @pytest.fixture(scope="module")
 def layout():
+    with open(LAYOUT_PATH) as handle:
+        return json.load(handle)
+
+
+@pytest.fixture
+def mutable_layout():
+    """A throwaway deep copy the mutation tests can vandalise."""
     with open(LAYOUT_PATH) as handle:
         return json.load(handle)
 
@@ -360,6 +417,108 @@ class TestLayoutMatchesBridge:
         assert raw_topic in published
 
 
+class TestValidatorCatchesBreakage:
+    """Prove the layout checks are not vacuous: break the layout, expect a report.
+
+    Every mutation is applied to a private deep copy; the repo file is never
+    touched.
+    """
+
+    def test_the_real_layout_is_clean(self, layout):
+        assert validate_layout(layout) == []
+
+    def test_missing_config_is_caught(self, mutable_layout):
+        del mutable_layout["configById"]["Publish!ep_start"]
+        problems = validate_layout(mutable_layout)
+        assert any("missing config: Publish!ep_start" in p for p in problems), problems
+
+    def test_orphan_config_is_caught(self, mutable_layout):
+        mutable_layout["configById"]["Indicator!not_placed"] = {}
+        problems = validate_layout(mutable_layout)
+        assert any("orphan config: Indicator!not_placed" in p for p in problems), problems
+
+    def test_duplicate_panel_is_caught(self, mutable_layout):
+        mutable_layout["layout"]["first"] = "Publish!ep_start"  # now used twice
+        problems = validate_layout(mutable_layout)
+        assert any("duplicate panel: Publish!ep_start" in p for p in problems), problems
+
+    def test_unknown_panel_type_is_caught(self, mutable_layout):
+        mutable_layout["configById"]["Bogus!x"] = mutable_layout["configById"].pop(
+            "Indicator!ep_state"
+        )
+        mutable_layout["layout"]["second"]["second"]["first"] = "Bogus!x"
+        problems = validate_layout(mutable_layout)
+        assert any("unknown panel type: Bogus!x" in p for p in problems), problems
+
+    def test_banned_panel_type_is_caught(self, mutable_layout):
+        mutable_layout["configById"]["RosOut!log"] = {}
+        mutable_layout["layout"]["first"] = {
+            "first": "3D!openarm_scene",
+            "second": "RosOut!log",
+            "direction": "column",
+            "splitPercentage": 50,
+        }
+        problems = validate_layout(mutable_layout)
+        assert any("banned panel type: RosOut!log" in p for p in problems), problems
+
+    def test_malformed_panel_id_is_caught(self, mutable_layout):
+        mutable_layout["configById"]["NoBangHere"] = {}
+        mutable_layout["layout"]["first"] = {
+            "first": "3D!openarm_scene",
+            "second": "NoBangHere",
+            "direction": "column",
+            "splitPercentage": 50,
+        }
+        problems = validate_layout(mutable_layout)
+        assert any("malformed panel id: NoBangHere" in p for p in problems), problems
+
+    def test_unparseable_publish_payload_is_caught(self, mutable_layout):
+        mutable_layout["configById"]["Publish!ep_start"]["value"] = "{not json"
+        problems = validate_layout(mutable_layout)
+        assert any("unparseable value: Publish!ep_start" in p for p in problems), problems
+
+    def test_payload_not_matching_the_datatype_is_caught(self, mutable_layout):
+        # std_msgs/String has one field, "data"; a JointTrajectory-ish payload must fail
+        mutable_layout["configById"]["Publish!ep_start"]["value"] = json.dumps(
+            {"joint_names": ["a"], "points": []}
+        )
+        problems = validate_layout(mutable_layout)
+        assert any("payload does not match" in p for p in problems), problems
+
+    def test_non_string_data_field_is_caught(self, mutable_layout):
+        mutable_layout["configById"]["Publish!ep_start"]["value"] = json.dumps({"data": 42})
+        problems = validate_layout(mutable_layout)
+        assert any("'data' is not a string" in p for p in problems), problems
+
+    def test_a_command_the_bridge_does_not_handle_is_caught(self, mutable_layout):
+        """The whole point of the cross-check: layout and bridge cannot drift."""
+        mutable_layout["configById"]["Publish!ep_start"]["value"] = json.dumps(
+            {"data": "begin_recording"}
+        )
+        problems = validate_layout(mutable_layout)
+        assert any("bridge rejects Publish!ep_start command" in p for p in problems), problems
+
+    def test_a_broken_split_node_is_caught(self, mutable_layout):
+        mutable_layout["layout"]["direction"] = "diagonal"
+        problems = validate_layout(mutable_layout)
+        assert any("malformed layout tree" in p for p in problems), problems
+
+    def test_a_panel_hidden_inside_a_tab_is_still_checked(self):
+        """A broken panel buried in a Tab must not slip through."""
+        broken = {
+            "configById": {
+                "Tab!root": {
+                    "activeTabIdx": 0,
+                    "tabs": [{"title": "A", "layout": "Bogus!hidden"}],
+                }
+            },
+            "layout": "Tab!root",
+        }
+        problems = validate_layout(broken)
+        assert any("missing config: Bogus!hidden" in p for p in problems), problems
+        assert any("unknown panel type: Bogus!hidden" in p for p in problems), problems
+
+
 # ---------------------------------------------------------------------------
 # command parsing
 # ---------------------------------------------------------------------------
@@ -527,6 +686,70 @@ class TestBridgeWiring:
         with bridge:
             bridge.start()
             assert len(backend.subscriptions[CMD_TOPIC]) == 1
+
+    def test_stop_is_idempotent(self):
+        bridge, _, _ = make_bridge()
+        bridge.start()
+        bridge.stop()
+        bridge.stop()  # must not raise
+
+    def test_restarting_a_stopped_bridge_is_refused_loudly(self):
+        """Silently re-subscribing on a torn-down node would deafen the buttons."""
+        bridge, _, _ = make_bridge()
+        bridge.start()
+        bridge.stop()
+        with pytest.raises(RuntimeError, match="already been stopped"):
+            bridge.start()
+
+    def test_stop_before_start_does_not_poison_the_bridge(self):
+        bridge, _, backend = make_bridge()
+        bridge.stop()
+        bridge.start()  # never started, so stop() must not have latched
+        assert CMD_TOPIC in backend.subscriptions
+        bridge.stop()
+
+    def test_publishing_after_stop_is_a_no_op(self):
+        bridge, _, backend = make_bridge()
+        bridge.start()
+        bridge.stop()
+        before = len(backend.messages(STATUS_TOPIC))
+        bridge.publish_status()  # must not raise, must not publish
+        assert len(backend.messages(STATUS_TOPIC)) == before
+
+    def test_worker_survives_a_publisher_that_explodes(self):
+        """A failing publish must not kill the worker and deafen every button."""
+
+        class ExplodingBackend(FakeRosBackend):
+            def __init__(self):
+                super().__init__()
+                self.explode = False
+
+            def create_publisher(self, topic):
+                inner = super().create_publisher(topic)
+
+                def _publish(text):
+                    if self.explode and topic == STATUS_TOPIC:
+                        raise RuntimeError("publisher is gone")
+                    inner(text)
+
+                return _publish
+
+        backend = ExplodingBackend()
+        bridge, handler, _ = make_bridge(backend=backend)
+        with bridge:
+            backend.explode = True
+            backend.inject(CMD_TOPIC, "start")
+            assert bridge.wait_idle(timeout=3.0), "the worker thread died"
+            backend.explode = False
+            status = send(bridge, backend, "pause")
+        assert handler.calls == [("start",), ("pause",)]
+        assert status["state"] == "paused"
+
+    def test_wait_idle_reports_false_when_nothing_drains(self):
+        bridge, _, backend = make_bridge()
+        # never started -> no worker thread, so the command can never drain
+        bridge._on_command("start")
+        assert bridge.wait_idle(timeout=0.1) is False
 
 
 class TestBridgeCommands:

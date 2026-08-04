@@ -363,24 +363,26 @@ class RclpyRosBackend(RosBackend):
             self._executor.spin_once(timeout_sec=0.1)
 
     def shutdown(self):
-        if self._node is None:
-            return
-        try:
-            self._executor.remove_node(self._node)
-            self._executor.shutdown()
-        except Exception:
-            pass
-        try:
-            self._node.destroy_node()
-        except Exception:
-            pass
+        if self._node is not None:
+            try:
+                self._executor.remove_node(self._node)
+                self._executor.shutdown()
+            except Exception:
+                pass
+            try:
+                self._node.destroy_node()
+            except Exception:
+                pass
+            self._node = None
+        # Deliberately outside the block above: if _ensure_node() blew up *after*
+        # rclpy.init() succeeded, _node is None but we still own rclpy and must
+        # not leak it.
         if self._owns_rclpy:
             try:
                 self._rclpy.shutdown()
             except Exception:
                 pass
             self._owns_rclpy = False
-        self._node = None
 
     def log(self, level, message):
         if self._node is None:
@@ -621,6 +623,7 @@ class LichtblickBridge:
         self._message = "bridge started"
         self._started_at = time.time()
         self._started = False
+        self._stopped = False
 
         self._pub_status = None
         self._pub_state = None
@@ -631,7 +634,16 @@ class LichtblickBridge:
     # -- lifecycle ----------------------------------------------------------
 
     def start(self):
-        """Wire up ROS, start the worker + status threads, publish once."""
+        """Wire up ROS, start the worker + status threads, publish once.
+
+        A bridge is single-use: once :meth:`stop` has torn the backend down,
+        restarting it would re-subscribe on a dead node and silently do nothing,
+        so we refuse loudly instead.
+        """
+        if self._stopped:
+            raise RuntimeError(
+                "this LichtblickBridge has already been stopped; construct a new one"
+            )
         if self._started:
             return self
         self._pub_status = self.backend.create_publisher(self.status_topic)
@@ -671,16 +683,25 @@ class LichtblickBridge:
             pass
 
     def stop(self):
+        """Stop the threads and tear the backend down.  Safe to call twice."""
+        if self._stopped:
+            return
         self._exit_event.set()
         for thread in (self._worker_thread, self._status_thread):
             if thread is not None and thread.is_alive():
                 thread.join(timeout=2.0)
         self._worker_thread = None
         self._status_thread = None
+        # Stop publishing before the backend goes away, so a late worker wake-up
+        # cannot poke a destroyed ROS node.
+        self._pub_status = None
+        self._pub_state = None
+        self._pub_summary = None
         try:
             self.backend.shutdown()
         except Exception as exc:
             self._log("warn", "backend shutdown failed: %s" % exc)
+        self._stopped = self._started
         self._started = False
 
     def __enter__(self):
@@ -715,7 +736,13 @@ class LichtblickBridge:
             except Exception as exc:  # never let the worker die
                 self._set_message("internal bridge error: %s" % exc)
                 self._log("error", "internal bridge error: %s" % exc)
-                self.publish_status()
+                # The recovery publish can itself fail (e.g. the backend was torn
+                # down under us).  Swallow it -- letting it escape the loop body
+                # would kill the worker thread and silently deafen every button.
+                try:
+                    self.publish_status()
+                except Exception as publish_exc:
+                    self._log("error", "status publish failed: %s" % publish_exc)
             finally:
                 with self._lock:
                     self._pending -= 1
@@ -990,6 +1017,8 @@ def main(argv=None):
         backend=RclpyRosBackend(node_name=args.node_name),
         status_rate_hz=args.rate,
         node_name=args.node_name,
+        # the ROS node logger already writes to the console; don't double-print
+        verbose=False,
     )
     print("paradex lichtblick bridge: SimpleEpisodeHandler (nothing is recorded to disk)")
     try:
