@@ -392,28 +392,44 @@ class HostClockModel:
             return None
         return (b["offset_s"] - a["offset_s"]) / dt * 1e6
 
-    def offset_at(self, t_local):
-        """Offset (``remote_clock - common_clock``) at common time ``t_local``."""
+    def _line(self):
+        """Return ``(offset_0, slope, t_ref)`` of ``offset(t_common)``, or ``None``."""
         a, b = self.start_sample, self.stop_sample
         if a.get("status") != "estimated":
-            return 0.0
+            return None
         if b.get("status") != "estimated":
-            return a["offset_s"]
+            return a["offset_s"], 0.0, a.get("t_local") or 0.0
         ta, tb = a.get("t_local"), b.get("t_local")
         if ta is None or tb is None or abs(tb - ta) < 1e-9:
-            return (a["offset_s"] + b["offset_s"]) / 2.0
-        alpha = (np.asarray(t_local, dtype=float) - ta) / (tb - ta)
-        return a["offset_s"] + alpha * (b["offset_s"] - a["offset_s"])
+            return (a["offset_s"] + b["offset_s"]) / 2.0, 0.0, ta or 0.0
+        return a["offset_s"], (b["offset_s"] - a["offset_s"]) / (tb - ta), ta
+
+    def offset_at(self, t_local):
+        """Offset (``remote_clock - common_clock``) at **common** time ``t_local``."""
+        line = self._line()
+        if line is None:
+            return 0.0
+        offset_0, slope, t_ref = line
+        return offset_0 + slope * (np.asarray(t_local, dtype=float) - t_ref)
 
     def to_common(self, host_wall_times):
-        """Convert an array of host wall times onto the common timeline."""
+        """Convert an array of host wall times onto the common timeline.
+
+        ``offset_at`` is parameterised by *common* time, so mapping the other way
+        means inverting ``t_remote = t_common + offset(t_common)``.  That is
+        linear, so we invert it exactly rather than evaluating the model at the
+        remote times - the shortcut would leak ``offset * drift`` of error, which
+        for a 100 ms offset and a 1000 ppm drift is a visible 100 us.
+        """
         times = np.asarray(host_wall_times, dtype=float)
         if times.size == 0 or not self.usable:
             return times
-        # The offset is tiny compared to the episode length, so evaluating the
-        # linear model at the *remote* times instead of the (unknown) common
-        # times is accurate to offset*drift, i.e. far below a nanosecond.
-        return times - self.offset_at(times)
+        line = self._line()
+        if line is None:
+            return times
+        offset_0, slope, t_ref = line
+        # t_r = t_c + o0 + k (t_c - t_ref)  =>  t_c = (t_r - o0 + k t_ref) / (1 + k)
+        return (times - offset_0 + slope * t_ref) / (1.0 + slope)
 
     def to_dict(self):
         return {
