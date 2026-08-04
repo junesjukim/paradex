@@ -1055,9 +1055,13 @@ class _ZedCameraWorker:
 
     def _timestamp_gap_drops(self):
         """Frames the timestamps say are missing, independent of the SDK counter."""
-        if len(self._sdk_times_ns) < 3 or not self.applied_fps:
+        # stats() is called from the controller's thread while this worker may
+        # still be appending. list() is a single atomic copy under the GIL;
+        # handing the live list to numpy while it grows is not safe.
+        snapshot = list(self._sdk_times_ns)
+        if len(snapshot) < 3 or not self.applied_fps:
             return 0
-        stamps = np.asarray(self._sdk_times_ns, dtype=np.float64) / 1e9
+        stamps = np.asarray(snapshot, dtype=np.float64) / 1e9
         deltas = np.diff(stamps)
         period = 1.0 / self.applied_fps
         return int(np.sum(np.maximum(0, np.round(deltas / period) - 1)))
