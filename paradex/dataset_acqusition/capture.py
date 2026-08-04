@@ -3,6 +3,7 @@ import os
 import time
 import glob
 import subprocess
+from threading import Event
 import numpy as np
 import chime
 chime.theme('pokemon')
@@ -78,8 +79,26 @@ class _AnyEvent:
             event.clear()
 
 
+def _normalize_session_events(events):
+    """Fill in the ``save``/``stop``/``exit`` keys an external driver omitted.
+
+    ``teleop`` indexes all three unconditionally, so a partial mapping — a GUI
+    bridge that only publishes ``exit``, say — would otherwise kill the loop
+    with a bare ``KeyError``. Missing keys become fresh events that are never
+    set, i.e. that control simply is not offered.
+    """
+    return {
+        key: (events[key] if key in events else Event())
+        for key in _SESSION_EVENT_KEYS
+    }
+
+
 def _merge_session_events(primary, secondary):
-    """Union two ``{"save"/"stop"/"exit": Event}`` maps into one."""
+    """Union two ``{"save"/"stop"/"exit": Event}`` maps into one.
+
+    Keys absent from both are left out, so a caller that passed a partial
+    ``session_events`` keeps whatever behaviour it had before.
+    """
     merged = {}
     for key in _SESSION_EVENT_KEYS:
         members = [
@@ -784,8 +803,9 @@ class CaptureSession():
         if controller is not None:
             control_events, control_poll = _resolve_session_control(controller)
             if control_events is not None:
+                control_events = _normalize_session_events(control_events)
                 session_events = (
-                    dict(control_events)
+                    control_events
                     if session_events is None
                     else _merge_session_events(session_events, control_events)
                 )

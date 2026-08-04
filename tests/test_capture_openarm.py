@@ -528,6 +528,58 @@ def test_episode_manager_poll_may_take_no_arguments():
     assert len(calls) == 2
 
 
+def test_partial_episode_manager_events_do_not_keyerror():
+    """A driver that publishes only some of save/stop/exit must not kill the loop.
+
+    ``teleop`` indexes all three keys unconditionally, so an unfilled mapping
+    used to die with a bare ``KeyError: 'save'`` on the first tick.
+    """
+    calls = []
+
+    class ExitOnlyManager:
+        def __init__(self):
+            self.events = {"exit": Event()}
+
+        def poll(self, _session):
+            calls.append(1)
+            if len(calls) >= 3:
+                self.events["exit"].set()
+
+    session = make_loop_session([0] * 10, make_events())
+    session.events = None
+
+    result = session.teleop(
+        session_events=None,
+        state_policy="keyboard_control",
+        episode_manager=ExitOnlyManager(),
+    )
+
+    assert result == "exit"
+    assert len(calls) == 3
+
+
+def test_partial_events_are_filled_but_never_set():
+    filled = capture_module._normalize_session_events({"exit": Event()})
+    assert set(filled) == {"save", "stop", "exit"}
+    assert not filled["save"].is_set()
+    assert not filled["stop"].is_set()
+
+
+def test_merged_events_fire_from_either_source():
+    keyboard = make_events()
+    manager = make_events()
+    merged = capture_module._merge_session_events(keyboard, manager)
+
+    assert not merged["stop"].is_set()
+    manager["stop"].set()
+    assert merged["stop"].is_set(), "the manager must be able to stop the episode"
+
+    merged["stop"].clear()
+    assert not manager["stop"].is_set(), "clear() must fan out to both sources"
+    keyboard["stop"].set()
+    assert merged["stop"].is_set(), "the keyboard must still stop the episode"
+
+
 def test_episode_manager_and_session_control_are_exclusive():
     events = make_events()
     session = make_loop_session([0], events)
