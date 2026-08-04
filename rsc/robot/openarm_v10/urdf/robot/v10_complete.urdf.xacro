@@ -1,0 +1,279 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!--
+  ============================================================================
+  OpenArm v10 COMPLETE - frozen final configuration, 2026-07-27
+  ============================================================================
+
+  Bimanual v10 + ZED head + wrist camera brackets + RealSense D405 on each wrist,
+  with every pose confirmed against photographs of the real robot.
+
+  This is a snapshot, kept so the confirmed configuration cannot be lost to later
+  edits. v10_wrist_cam.urdf.xacro is the working source and is identical today;
+  if the two ever diverge, THIS file is the one that was verified.
+
+  Confirmed against hardware (left wrist photographed 2026-07-27):
+
+    wrist_camera_parts_swapped      false      CAD-"left" bracket on the left arm
+    {left,right}_wrist_camera_yaw   3*pi/2     boom up over the back of the hand
+    ..._mount_flip                  false      camera looks toward the fingers
+    ..._z_offset                    0.009 m    collar butted against the shoulder
+    camera plate face               inner      M3 counterbores open outboard
+    ..._roll_180                    false      NOT verified - see README
+
+  Resulting camera pose, in each arm's own link7 frame:
+    origin (105.1, -+9.0, 70.4) mm, optical axis 20 deg off link7 +Z, both arms
+    symmetric; collar concentric with the wrist axis to 0.0000 mm.
+
+  Derivation, measurements and the option grids that settled each value:
+    urdf/sensor/README.md
+  ============================================================================
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="openarm">
+
+  <xacro:include filename="$(find openarm_description)/urdf/robot/openarm_robot.xacro"/>
+  <xacro:include filename="$(find openarm_description)/urdf/sensor/wrist_camera_macro.xacro"/>
+  <xacro:include filename="$(find openarm_description)/urdf/ee/inspire_rh56f1.xacro"/>
+
+  <xacro:arg name="arm_type" default="v10" />
+
+  <xacro:arg name="body_type" default="v10" />
+
+  <xacro:arg name="ee_type" default="none" />
+
+  <xacro:arg name="has_head" default="true" />
+
+  <xacro:arg name="no_prefix" default="false"/>
+
+  <xacro:arg name="parent" default="world" />
+
+  <xacro:arg name="xyz" default="0 0 0" />
+
+  <xacro:arg name="rpy" default="0 0 0" />
+
+  <xacro:arg name="ros2_control" default="false" />
+
+  <xacro:arg name="can_interface" default="can0" />
+
+  <xacro:arg name="left_can_interface" default="can1" />
+
+  <xacro:arg name="right_can_interface" default="can0" />
+
+  <xacro:arg name="left_arm_prefix" default="left_" />
+
+  <xacro:arg name="right_arm_prefix" default="right_" />
+
+  <xacro:arg name="use_fake_hardware" default="false" />
+
+  <xacro:arg name="fake_sensor_commands" default="false" />
+
+  <xacro:arg name="bimanual" default="true" />
+
+  <xacro:arg name="right_arm_base_xyz" default="0.0 -0.031 0.698" />
+  <xacro:arg name="right_arm_base_rpy" default="1.5708 0 0" />
+
+  <xacro:arg name="left_arm_base_xyz" default="0.0 0.031 0.698" />
+  <xacro:arg name="left_arm_base_rpy" default="-1.5708 0 0" />
+
+  <xacro:arg name="can_fd" default="true" />
+
+  <!-- ========================== hands =========================== -->
+
+  <!-- Inspire RH56F1 on both wrists. This uses the copy vendored in
+       urdf/ee/inspire_rh56f1.xacro, generated from an internal MuJoCo model, so it
+       works from a bare checkout — unlike openarm_robot.xacro's own
+       ee_type:=rh56f1 branch, which needs the inspire_hand_description package.
+       Leave ee_type at "none" and use this instead. -->
+  <xacro:arg name="has_hands" default="true" />
+
+  <!-- link7 -> printed adapter -> hand base, matching the hardware stack. -->
+  <xacro:property name="hand_mount_z" value="0.0495" />
+  <xacro:property name="hand_base_z"  value="0.006" />
+
+  <!-- ======================= wrist camera ======================= -->
+
+  <!-- Master switch: adds the bracket + D405 to both wrists. -->
+  <xacro:arg name="has_wrist_camera" default="true" />
+
+  <!-- Which physical bracket goes on which arm. `side` (the link names) and
+       `part` (the mesh + measured constants) are separate inside the macro, so
+       this can be flipped without renaming anything: left_wrist_camera_* is
+       always the camera on the left arm either way.
+       false = the CAD-"left" bracket on the left arm, which is how the robot is
+       actually built (confirmed against the hardware photos). -->
+  <xacro:arg name="wrist_camera_parts_swapped" default="false" />
+  <!-- note: xacro turns $(arg ...) into a real bool here, so test it directly -->
+  <xacro:property name="wc_swap" value="$(arg wrist_camera_parts_swapped)" />
+  <xacro:property name="wc_left_part" value="${'right' if wc_swap else 'left'}" />
+  <xacro:property name="wc_right_part" value="${'left' if wc_swap else 'right'}" />
+
+  <!-- Clocking of each bracket about its wrist axis, in radians. 3*pi/2 was
+       matched against photographs of the real left wrist: it is the clocking
+       that runs the boom up over the back of the hand with the D405 at the top
+       looking into the grasp (8 deg off the fingertips in the ready pose; the
+       other quarter-turns are 15-23 deg and put the boom sideways or below).
+       The same value on both arms gives a mirror-symmetric assembly. -->
+  <xacro:arg name="left_wrist_camera_yaw" default="4.712388980384690" />
+  <xacro:arg name="right_wrist_camera_yaw" default="4.712388980384690" />
+
+  <!-- Which way round the bracket is slid onto the wrist. The camera plate's
+       20 deg tilt leans the same way as the boom, so this is what decides
+       whether the D405 looks toward the palm or away from it; yaw rotates both
+       together and cannot fix it. -->
+  <xacro:arg name="left_wrist_camera_mount_flip" default="false" />
+  <xacro:arg name="right_wrist_camera_mount_flip" default="false" />
+
+  <!-- The D405 can be bolted on either way up; true rotates it 180 deg about its
+       own optical axis (and mirrors the 9 mm optical-axis offset). -->
+  <!-- Slide each bracket along its wrist axis, metres, + = toward the hand.
+       The collar bore is a plain cylinder, so the CAD does not fix where along
+       the flange it sits; on the robot it is pushed against a shoulder. 0.009 was
+       read off hardware photographs, not derived. At this offset the collar
+       straddles the link7 flange / hand-mount joint rather than sitting purely
+       on the flange, which is what the photos show. -->
+  <xacro:arg name="left_wrist_camera_z_offset" default="0.009" />
+  <xacro:arg name="right_wrist_camera_z_offset" default="0.009" />
+
+  <xacro:arg name="left_wrist_camera_roll_180" default="false" />
+  <xacro:arg name="right_wrist_camera_roll_180" default="false" />
+
+  <!-- Printed bracket mass, kg. 0.0284 = the measured 45.9 cm^3 at 620 kg/m^3
+       (PLA, ~40% infill). Raise to ~0.057 for a solid print. -->
+  <xacro:arg name="wrist_camera_mount_mass" default="0.0284" />
+
+  <!-- The bracket's collision geometry is the full mesh. Turn off if your
+       planner would rather have nothing there than a 6-9k triangle hull. -->
+  <xacro:arg name="wrist_camera_mount_collision" default="true" />
+
+  <!-- Leave false on hardware and let realsense2_camera publish the calibrated
+       extrinsics; set true for sim / offline TF. -->
+  <xacro:arg name="wrist_camera_nominal_extrinsics" default="false" />
+
+  <!-- ============================================================ -->
+
+  <xacro:openarm_robot
+  arm_type="v10"
+  body_type="v10"
+  joint_limits="${xacro.load_yaml('$(find openarm_description)/config//arm/v10/joint_limits.yaml')}"
+  inertials="${xacro.load_yaml('$(find openarm_description)/config/arm/v10/inertials.yaml')}"
+  kinematics="${xacro.load_yaml('$(find openarm_description)/config/arm/v10/kinematics.yaml')}"
+  kinematics_link="${xacro.load_yaml('$(find openarm_description)/config/arm/v10/kinematics_link.yaml')}"
+  kinematics_offset="${xacro.load_yaml('$(find openarm_description)/config/arm/v10/kinematics_offset.yaml')}"
+  body_inertials="${xacro.load_yaml('$(find openarm_description)/config/body/v10/inertials.yaml')}"
+  body_kinematics="${xacro.load_yaml('$(find openarm_description)/config/body/v10/kinematics.yaml')}"
+  body_kinematics_link="${xacro.load_yaml('$(find openarm_description)/config/body/v10/kinematics.yaml')}"
+  ee_kinematics_link="${xacro.load_yaml('$(find openarm_description)/config/hand/openarm_hand/kinematics_link.yaml')}"
+  ee_type="$(arg ee_type)"
+  has_head="$(arg has_head)"
+  ros2_control="$(arg ros2_control)"
+  can_interface="$(arg can_interface)"
+  left_can_interface="$(arg left_can_interface)"
+  right_can_interface="$(arg right_can_interface)"
+  left_arm_prefix="$(arg left_arm_prefix)"
+  right_arm_prefix="$(arg right_arm_prefix)"
+  use_fake_hardware="$(arg use_fake_hardware)"
+  fake_sensor_commands="$(arg fake_sensor_commands)"
+  no_prefix="$(arg no_prefix)"
+  arm_prefix=""
+  body_prefix=""
+  arm_connected_to="base"
+  body_connected_to="world"
+  bimanual="$(arg bimanual)"
+  right_arm_base_xyz="$(arg right_arm_base_xyz)"
+  left_arm_base_xyz="$(arg left_arm_base_xyz)"
+  right_arm_base_rpy="$(arg right_arm_base_rpy)"
+  left_arm_base_rpy="$(arg left_arm_base_rpy)"
+  can_fd="$(arg can_fd)"
+  />
+
+  <xacro:if value="$(arg has_wrist_camera)">
+    <xacro:if value="$(arg bimanual)">
+      <xacro:openarm_wrist_camera
+        side="left"
+        part="${wc_left_part}"
+        parent="openarm_left_link7"
+        mount_yaw="$(arg left_wrist_camera_yaw)"
+        mount_flip="$(arg left_wrist_camera_mount_flip)"
+        mount_z_offset="$(arg left_wrist_camera_z_offset)"
+        camera_roll_180="$(arg left_wrist_camera_roll_180)"
+        mount_mass="$(arg wrist_camera_mount_mass)"
+        mount_collision="$(arg wrist_camera_mount_collision)"
+        use_nominal_extrinsics="$(arg wrist_camera_nominal_extrinsics)" />
+
+      <xacro:openarm_wrist_camera
+        side="right"
+        part="${wc_right_part}"
+        parent="openarm_right_link7"
+        mount_yaw="$(arg right_wrist_camera_yaw)"
+        mount_flip="$(arg right_wrist_camera_mount_flip)"
+        mount_z_offset="$(arg right_wrist_camera_z_offset)"
+        camera_roll_180="$(arg right_wrist_camera_roll_180)"
+        mount_mass="$(arg wrist_camera_mount_mass)"
+        mount_collision="$(arg wrist_camera_mount_collision)"
+        use_nominal_extrinsics="$(arg wrist_camera_nominal_extrinsics)" />
+    </xacro:if>
+
+    <!-- Single-arm build: openarm_arm is emitted with arm_prefix="" so the wrist
+         link is openarm_link7. Pick which physical part is fitted. -->
+    <xacro:unless value="$(arg bimanual)">
+      <xacro:arg name="single_arm_wrist_camera_side" default="right" />
+      <!-- which physical part is on it; swapped by default, as on the bimanual robot -->
+      <xacro:arg name="single_arm_wrist_camera_part" default="left" />
+      <xacro:openarm_wrist_camera
+        side="$(arg single_arm_wrist_camera_side)"
+        part="$(arg single_arm_wrist_camera_part)"
+        parent="${'link7' if '$(arg no_prefix)' == 'true' else 'openarm_link7'}"
+        prefix="wrist_camera_"
+        camera_name="wrist_camera"
+        mount_yaw="$(arg right_wrist_camera_yaw)"
+        mount_flip="$(arg right_wrist_camera_mount_flip)"
+        mount_z_offset="$(arg right_wrist_camera_z_offset)"
+        camera_roll_180="$(arg right_wrist_camera_roll_180)"
+        mount_mass="$(arg wrist_camera_mount_mass)"
+        mount_collision="$(arg wrist_camera_mount_collision)"
+        use_nominal_extrinsics="$(arg wrist_camera_nominal_extrinsics)" />
+    </xacro:unless>
+  </xacro:if>
+
+  <xacro:if value="$(arg has_hands)">
+    <xacro:if value="$(arg bimanual)">
+      <xacro:macro name="openarm_rh56f1_adapter" params="side parent yaw">
+        <link name="${side}_hand_mount">
+          <visual>
+            <origin xyz="0 0 0" rpy="0 0 ${0 if side == 'right' else pi}" />
+            <geometry>
+              <mesh filename="package://openarm_description/meshes/ee/rh56f1/visual/rh56f1_mount.stl"
+                    scale="0.001 0.001 0.001" />
+            </geometry>
+            <material name="openarm_inspire_hand_material" />
+          </visual>
+          <collision>
+            <origin xyz="0 0 0" rpy="0 0 ${0 if side == 'right' else pi}" />
+            <geometry>
+              <mesh filename="package://openarm_description/meshes/ee/rh56f1/visual/rh56f1_mount.stl"
+                    scale="0.001 0.001 0.001" />
+            </geometry>
+          </collision>
+          <inertial>
+            <origin xyz="0 0 0.016" rpy="0 0 0" />
+            <mass value="0.05" />
+            <inertia ixx="1.5e-5" ixy="0" ixz="0" iyy="1.5e-5" iyz="0" izz="2.0e-5" />
+          </inertial>
+        </link>
+        <joint name="${side}_arm_to_hand_mount" type="fixed">
+          <origin xyz="0 0 ${hand_mount_z}" rpy="0 0 0" />
+          <parent link="${parent}" />
+          <child link="${side}_hand_mount" />
+        </joint>
+      </xacro:macro>
+
+      <xacro:openarm_rh56f1_adapter side="left"  parent="openarm_left_link7"  yaw="1.5707963267948966" />
+      <xacro:openarm_rh56f1_adapter side="right" parent="openarm_right_link7" yaw="-1.5707963267948966" />
+
+      <xacro:inspire_rh56f1_left  parent="left_hand_mount"
+        connected_xyz="0 0 ${hand_base_z}" connected_rpy="0 0 1.5707963267948966" />
+      <xacro:inspire_rh56f1_right parent="right_hand_mount"
+        connected_xyz="0 0 ${hand_base_z}" connected_rpy="0 0 -1.5707963267948966" />
+    </xacro:if>
+  </xacro:if>
+
+</robot>
