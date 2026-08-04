@@ -135,7 +135,7 @@ Serials that are absent simply use the driver defaults, and a profile with no
 
 | Profile | Notes |
 | --- | --- |
-| `paradex1` | 6 capture PCs, xArm, Inspire, XSens, UTG900 sync generator. Uses the current `network.json` form and is the only profile that defines `timestamp`. No `camera.json`. |
+| `paradex1` | 6 capture PCs, xArm, Inspire, XSens, UTG900 sync generator. Uses the current `network.json` form and is the only profile that defines `timestamp`. |
 | `paradex2` | 6 capture PCs. Legacy flat `network.json`; no `timestamp` entry, so `TimestampMonitor` cannot be configured from it. |
 | `robothome` | 11 capture PCs. Legacy flat `network.json`; no `timestamp` entry. Also carries a stray zero-byte `camera_config.json` that nothing reads — the file the code looks for is `camera.json`. |
 | `paraoffice` | OpenArm bimanual teleop lab: OpenArm NUC, Vive trackers, Manus gloves, ZED cameras. Current `network.json` form. Values that are not yet known (sync-camera serial, signal-generator address, RealSense serials) are explicit `null`/empty placeholders carrying a `comment`, never plausible-looking guesses. |

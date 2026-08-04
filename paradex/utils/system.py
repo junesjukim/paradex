@@ -92,10 +92,16 @@ def _how_to_select() -> str:
 
 
 def _site_dir_for(name: str) -> str:
-    """Resolve a ``PARADEX_SITE`` value to a directory."""
-    if os.path.isabs(name) or os.sep in name:
-        return os.path.abspath(name)
-    return os.path.join(system_dir, name)
+    """Resolve a ``PARADEX_SITE`` value to a directory.
+
+    The value is either a profile name (``paraoffice``) or a path to a
+    profile directory. A trailing slash, which shell tab-completion adds
+    to ``PARADEX_SITE=paraoffice/``, must not turn a name into a path.
+    """
+    candidate = name.rstrip(os.sep) or name
+    if os.path.isabs(candidate) or os.sep in candidate:
+        return os.path.abspath(candidate)
+    return os.path.join(system_dir, candidate)
 
 
 def _resolve_site(required: bool = True):
@@ -121,9 +127,19 @@ def _resolve_site(required: bool = True):
     if not required:
         return None, None
 
+    if os.path.islink(current_link):
+        # A symlink that points at a profile which was renamed or removed.
+        reason = (
+            f"{current_link} is a broken symlink "
+            f"(it points at {os.readlink(current_link)!r})"
+        )
+    elif os.path.lexists(current_link):
+        reason = f"{current_link} exists but is not a directory"
+    else:
+        reason = f"{current_link} does not exist"
     raise SiteConfigError(
-        "No paradex site configuration is active: "
-        f"{current_link} does not exist and {SITE_ENV_VAR} is unset.\n"
+        f"No paradex site configuration is active: {reason} "
+        f"and {SITE_ENV_VAR} is unset.\n"
         f"{_how_to_select()}"
     )
 

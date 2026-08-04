@@ -86,6 +86,7 @@ fi
 # Create the link under a temporary name and rename it over the old one, so
 # system/current is never missing even for an instant.
 TMP_LINK="${SYSTEM_DIR}/.current.$$"
+trap 'rm -f "${TMP_LINK}"' EXIT
 ln -s "${SYSTEM_NAME}" "${TMP_LINK}"
 mv -T "${TMP_LINK}" "${CURRENT}"
 

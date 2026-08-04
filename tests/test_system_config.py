@@ -67,25 +67,82 @@ def select(monkeypatch, profile):
 # --------------------------------------------------------------------------
 
 
-def test_module_imports_in_a_subprocess_with_no_system_current():
-    """The headline guarantee: a fresh clone can import the package."""
+def _run_python(snippet, env_overrides):
     env = dict(os.environ)
     env.pop(SITE_ENV_VAR, None)
     env["PYTHONPATH"] = REPO_ROOT
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import os, paradex.utils.system as s; "
-            "assert not os.path.exists(s.current_link) or True; "
-            "print('ok')",
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
+    env.update(env_overrides)
+    return subprocess.run(
+        [sys.executable, "-c", snippet], env=env, capture_output=True, text=True
+    )
+
+
+def test_importing_the_package_never_reads_site_config(tmp_path):
+    """The headline guarantee: a fresh clone can import paradex.
+
+    Pointed at an empty profile directory, so pc.json and network.json are
+    provably unreadable no matter what system/current happens to be in this
+    working tree -- a module-level json.load() could not survive this.
+    """
+    empty = tmp_path / "empty_profile"
+    empty.mkdir()
+    result = _run_python(
+        "import paradex.utils.system as s\n"
+        "import paradex.dataset_acqusition.capture\n"
+        "import paradex.io.robot_controller\n"
+        "import paradex.calibration.utils\n"
+        "print('imports ok')\n",
+        {SITE_ENV_VAR: str(empty)},
     )
     assert result.returncode == 0, result.stderr
-    assert "ok" in result.stdout
+    assert "imports ok" in result.stdout
+
+
+def test_import_succeeds_with_no_profile_selected_at_all(tmp_path):
+    result = _run_python(
+        "import paradex.utils.system as s\n"
+        "s.system_dir = %r\n"
+        "s.current_link = %r\n"
+        "try:\n"
+        "    s.network_info['xsens']\n"
+        "except s.SiteConfigError as error:\n"
+        "    assert 'set_system.sh' in str(error), error\n"
+        "    print('raised on use, not on import')\n"
+        "else:\n"
+        "    raise AssertionError('expected SiteConfigError')\n"
+        % (str(tmp_path), str(tmp_path / "current")),
+        {},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "raised on use, not on import" in result.stdout
+
+
+def test_a_trailing_slash_on_the_site_name_is_tolerated():
+    # PARADEX_SITE=paradex1/ is what shell tab-completion produces.
+    result = _run_python(
+        "from paradex.utils.system import get_pc_list; print(sorted(get_pc_list())[0])",
+        {SITE_ENV_VAR: "paradex1/"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "capture1" in result.stdout
+
+
+def test_a_broken_system_current_symlink_is_named_in_the_error(
+    monkeypatch, tmp_path
+):
+    link = tmp_path / "current"
+    link.symlink_to("gone_away")
+    monkeypatch.setattr(system, "system_dir", str(tmp_path))
+    monkeypatch.setattr(system, "current_link", str(link))
+    system.reload_site_config()
+
+    with pytest.raises(SiteConfigError) as excinfo:
+        get_pc_list()
+
+    message = str(excinfo.value)
+    assert "broken symlink" in message
+    assert "gone_away" in message
+    assert "script/set_system.sh" in message
 
 
 def test_config_dir_is_a_plain_string_for_os_path_join():
