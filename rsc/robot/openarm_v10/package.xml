@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>openarm_description</name>
+  <version>1.1.0</version>
+  <description>
+    OpenArm v10 bimanual: ZED head, wrist-mounted RealSense D405 on both arms,
+    and Inspire RH56F1 hands. Self-contained.
+  </description>
+  <maintainer email="junesjukim@gmail.com">June Kim</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>xacro</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

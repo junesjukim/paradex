@@ -1,0 +1,181 @@
+<?xml version="1.0"?>
+<!--
+  OpenArm wrist camera: the printed mount bracket + an Intel RealSense D405.
+
+  Frame chain produced by openarm_wrist_camera (side = left):
+
+    openarm_left_link7                        <- arm wrist flange (parent)
+      └─ left_wrist_camera_mount_link         <- the printed bracket
+           └─ left_wrist_camera_bottom_screw_frame
+                └─ left_wrist_camera_link     <- D405 body (REP-103: +X fwd, +Y left, +Z up)
+                     ├─ ..._depth_frame  / ..._depth_optical_frame
+                     ├─ ..._infra1_frame / ..._infra1_optical_frame
+                     ├─ ..._infra2_frame / ..._infra2_optical_frame
+                     └─ ..._color_frame  / ..._color_optical_frame
+
+  Optical frames only appear when use_nominal_extrinsics is true. On hardware
+  leave it false and let realsense2_camera publish the calibrated extrinsics;
+  turn it on for sim / offline TF.
+
+  WHERE THE NUMBERS COME FROM
+  ===========================
+  Every pose below was measured off the supplied SolidWorks exports
+  (wrist_camera_mount_{left,right}_1cm.STL), not guessed:
+
+    * The bracket's Ø56.9 collar bore is a least-squares fit; its 9.5 mm
+      contact band is registered onto link7's Ø57 flange (link7 Z =
+      40.501..49.501 mm), which gives the axial constant C below. The bracket
+      installs "upside down" relative to link7 — part +Z runs proximally — hence
+      the roll of pi.
+    * The camera plate is exactly 20.00 deg off the wrist axis and carries two
+      M3 through-holes 20.000 mm apart, centred on the collar-axis plane. The
+      D405's own two M3 holes (from realsense2_description's d405.stl) are also
+      20.000 mm apart, so the camera pose is fully determined by seating its
+      back face on the plate.
+    * The left part was verified to be the exact X-mirror of the right about the
+      collar axis (mean nearest-neighbour deviation 0.51 mm).
+
+  Both sides put the camera at the same pose in their own link7 frame:
+  origin (-+8.9, -119.3, 67.7) mm, optical axis 20 deg off link7 +Z.
+
+  TWO DEGREES OF FREEDOM ARE NOT RECOVERABLE FROM A SINGLE PART
+  =============================================================
+    mount_yaw        : the clocking of the bracket about the wrist axis. The STL
+                       alone cannot say which way the boom points; yaw=0 sends
+                       it along link7 -Y. Set this to match the real assembly.
+    camera_roll_180  - the D405 can bolt on either way up. This only mirrors the
+                       9 mm optical-axis offset and rotates the image 180 deg.
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:include filename="$(find openarm_description)/urdf/sensor/_d405.urdf.xacro" />
+
+  <material name="openarm_wrist_camera_mount_material">
+    <color rgba="0.15 0.15 0.17 1"/>
+  </material>
+
+  <!-- `side` is which ARM this is (it drives the link names). `part` is which
+       physical bracket is bolted to it (it drives the mesh and the measured
+       constants). They are separate because on this robot the parts are fitted
+       swapped: the part CAD-named "left" sits on the right arm. Default part to
+       side if you are not swapping. -->
+  <xacro:macro name="openarm_wrist_camera"
+    params="side
+            parent
+            part:=''
+            prefix:=''
+            camera_name:=''
+            mount_yaw:=0
+            mount_flip:=true
+            mount_z_offset:=0
+            camera_roll_180:=false
+            mount_mass:=0.0284
+            mount_collision:=true
+            use_nominal_extrinsics:=false
+            description_pkg:='openarm_description'">
+
+    <xacro:property name="ns" value="${prefix if prefix != '' else side + '_'}" lazy_eval="false" />
+    <xacro:property name="pt" value="${part if part != '' else side}" lazy_eval="false" />
+    <xacro:property name="cam" value="${camera_name if camera_name != '' else ns + 'wrist_camera'}" lazy_eval="false" />
+    <xacro:property name="mount_link" value="${ns}wrist_camera_mount_link" lazy_eval="false" />
+
+    <!-- ==== measured constants, per side, in the STL's own frame (metres) ==== -->
+    <!-- collar   : Ø57 bore axis (x,y); the axis is parallel to part +Z
+         C        : link7_z = C - part_z, from registering the collar band on the flange
+         cam_xyz  : D405 bottom_screw_frame origin, back face flush on the plate
+         com/I    : from the mesh at 620 kg/m^3 (PLA, ~40% infill), about the CoM -->
+    <xacro:property name="P"
+      value="${dict(
+        right=dict(cx=0.034564, cy=0.031907, C=0.061851, C0=0.028151,
+                   cam_xyz=[0.034650, 0.121015, 0.015861],
+                   cam_xyz_flip=[0.034650, 0.160483, 0.030226],
+                   com=[0.033328, 0.089604, 0.017673],
+                   ixx=0.000041007, ixy=-0.000002164, ixz=-0.000000197,
+                   iyy=0.000006033, iyz=0.000000680,  izz=0.000042892),
+        left=dict(cx=0.079987, cy=0.032023, C=0.064054, C0=0.025948,
+                  cam_xyz=[0.079908, 0.121130, 0.018064],
+                  cam_xyz_flip=[0.079908, 0.160597, 0.032429],
+                  com=[0.081740, 0.087983, 0.019846],
+                  ixx=0.000043751, ixy=0.000003015, ixz=0.000000208,
+                  iyy=0.000006575, iyz=0.000000639,  izz=0.000046163))}"
+      lazy_eval="false" />
+
+    <xacro:property name="p" value="${P[pt]}" lazy_eval="false" />
+    <xacro:property name="cam_xyz"
+      value="${p['cam_xyz_flip'] if camera_roll_180 else p['cam_xyz']}" lazy_eval="false" />
+    <!-- the plate is tilted 20 deg, so the seat is rpy = (0 or pi, 70 deg, 90 deg) -->
+    <xacro:property name="cam_roll" value="${pi if camera_roll_180 else 0}" lazy_eval="false" />
+
+    <!-- Bracket: its link frame IS the STL frame, so the mesh needs no offset.
+         The joint carries Rz(mount_yaw) * Rx(pi or 0) plus the collar registration.
+
+         mount_flip picks which way round the bracket is slid onto the wrist.
+         The collar bore is a plain cylinder, so both fit. It matters because the
+         camera plate's 20 deg tilt always leans the same way as the boom: with
+         mount_flip=true the camera tilts AWAY from the palm, with false it tilts
+         TOWARD it. Yaw cannot fix that on its own, because it rotates boom and
+         tilt together. The axial constant differs (C vs C0) because
+         the collar band registers onto the flange from opposite ends. -->
+    <!-- mount_z_offset slides the bracket along the wrist axis, in metres,
+         positive = distally (toward the hand). The collar bore is a plain
+         cylinder so nothing in the CAD fixes where along the flange it sits;
+         on the real robot it is pushed up against a shoulder. Measured from
+         photographs, not from the STL. -->
+    <!-- The joint origin sits at link7 z = mC either way round, so the offset
+         simply adds in both branches. -->
+    <xacro:property name="mC"
+      value="${(p['C'] if mount_flip else p['C0']) + mount_z_offset}"
+      lazy_eval="false" />
+    <joint name="${ns}wrist_camera_mount_joint" type="fixed">
+      <origin
+        xyz="${(-p['cx']*cos(mount_yaw) - p['cy']*sin(mount_yaw)) if mount_flip
+               else (-p['cx']*cos(mount_yaw) + p['cy']*sin(mount_yaw))}
+             ${(-p['cx']*sin(mount_yaw) + p['cy']*cos(mount_yaw)) if mount_flip
+               else (-p['cx']*sin(mount_yaw) - p['cy']*cos(mount_yaw))}
+             ${mC}"
+        rpy="${pi if mount_flip else 0} 0 ${mount_yaw}" />
+      <parent link="${parent}" />
+      <child link="${mount_link}" />
+    </joint>
+
+    <link name="${mount_link}">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://${description_pkg}/meshes/sensor/wrist_camera_mount/visual/wrist_camera_mount_${pt}.stl"
+                scale="0.001 0.001 0.001" />
+        </geometry>
+        <material name="openarm_wrist_camera_mount_material" />
+      </visual>
+      <xacro:if value="${mount_collision}">
+        <collision>
+          <origin xyz="0 0 0" rpy="0 0 0" />
+          <geometry>
+            <mesh filename="package://${description_pkg}/meshes/sensor/wrist_camera_mount/visual/wrist_camera_mount_${pt}.stl"
+                  scale="0.001 0.001 0.001" />
+          </geometry>
+        </collision>
+      </xacro:if>
+      <inertial>
+        <origin xyz="${p['com'][0]} ${p['com'][1]} ${p['com'][2]}" rpy="0 0 0" />
+        <mass value="${mount_mass}" />
+        <inertia ixx="${p['ixx']}" ixy="${p['ixy']}" ixz="${p['ixz']}"
+                 iyy="${p['iyy']}" iyz="${p['iyz']}" izz="${p['izz']}" />
+      </inertial>
+    </link>
+
+    <!-- D405 bolted flat to the plate through the two M3 holes.
+         It sits on the plate's INNER face and looks away from the plate. Which
+         face is not a guess: the M3 counterbores open on the outer face, so the
+         screw heads are there and the camera is clamped on the far side. -->
+    <xacro:sensor_d405
+      parent="${mount_link}"
+      name="${cam}"
+      use_nominal_extrinsics="${use_nominal_extrinsics}"
+      description_pkg="${description_pkg}">
+      <origin xyz="${cam_xyz[0]} ${cam_xyz[1]} ${cam_xyz[2]}"
+              rpy="${cam_roll} -1.2217304763960306 -1.5707963267948966" />
+    </xacro:sensor_d405>
+
+  </xacro:macro>
+</robot>

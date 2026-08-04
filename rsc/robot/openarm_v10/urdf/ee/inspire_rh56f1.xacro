@@ -1,0 +1,1407 @@
+<?xml version="1.0"?>
+<!--
+  Inspire RH56F1 hand, generated from an internal MuJoCo model. Do not
+  hand-edit; regenerate instead. See VENDORING.md.
+
+  Coupled finger segments are emitted as URDF <mimic> joints, from the
+  MJCF's polycoef equalities. A loader that ignores <mimic> will show the
+  distal segments not following the proximal ones.
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <material name="openarm_inspire_hand_material">
+    <color rgba="0.25 0.25 0.27 1" />
+  </material>
+
+  <xacro:macro name="inspire_rh56f1_left" params="prefix:='' parent connected_xyz:='0 0 0' connected_rpy:='0 0 0'">
+    <joint name="${prefix}left_hand_base_link_mount" type="fixed">
+      <origin xyz="${connected_xyz}" rpy="${connected_rpy}" />
+      <parent link="${parent}" />
+      <child link="${prefix}left_hand_base_link" />
+    </joint>
+  <link name="${prefix}left_hand_base_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/base_link.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/base_link.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_thumb_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_thumb_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_thumb_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00015 0.00544 -0.00482" rpy="0 0 0" />
+      <mass value="0.0168" />
+      <inertia ixx="7.3387e-07" ixy="0" ixz="0" iyy="2.7925e-07" iyz="0" izz="5.8189e-07" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_thumb_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_thumb_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_thumb_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.0238 0.01042 0.00478" rpy="0 0 0" />
+      <mass value="0.06526" />
+      <inertia ixx="1.378224e-05" ixy="0" ixz="0" iyy="1.184013e-05" iyz="0" izz="2.249189e-05" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_thumb_3">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_thumb_3.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_thumb_3.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.01255 0.00331 0.00799" rpy="0 0 0" />
+      <mass value="0.01333" />
+      <inertia ixx="1.41987e-06" ixy="0" ixz="0" iyy="1.18482e-06" iyz="0" izz="1.6921e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_thumb_4">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_thumb_4.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_thumb_4.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.0102 0.00886 0.0067" rpy="0 0 0" />
+      <mass value="0.01144" />
+      <inertia ixx="9.4221e-07" ixy="0" ixz="0" iyy="3.9966e-07" iyz="0" izz="9.4781e-07" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_thumb_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/thumb_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/thumb_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_thumb_tip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/thumb_tip.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/thumb_tip.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_index_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_index_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_index_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00046 0.01509 0.0061" rpy="0 0 0" />
+      <mass value="0.01111" />
+      <inertia ixx="2.04599e-06" ixy="0" ixz="0" iyy="5.4029e-07" iyz="0" izz="2.0895e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_index_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_index_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_index_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00436 0.01623 0.00502" rpy="0 0 0" />
+      <mass value="0.0103" />
+      <inertia ixx="1.5669e-06" ixy="0" ixz="0" iyy="2.9717e-07" iyz="0" izz="1.57463e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_index_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/index_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/index_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_index_tip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/index_tip.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/index_tip.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_middle_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_middle_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_middle_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00046 0.01468 0.00701" rpy="0 0 0" />
+      <mass value="0.01111" />
+      <inertia ixx="2.04599e-06" ixy="0" ixz="0" iyy="5.3491e-07" iyz="0" izz="2.09487e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_middle_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_middle_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_middle_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00402 0.01731 0.006" rpy="0 0 0" />
+      <mass value="0.01122" />
+      <inertia ixx="1.92755e-06" ixy="0" ixz="0" iyy="3.2973e-07" iyz="0" izz="1.95229e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_middle_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/middle_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/middle_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_middle_tip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/middle_tip.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/middle_tip.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_ring_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_ring_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_ring_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00046 0.0143 0.00777" rpy="0 0 0" />
+      <mass value="0.01111" />
+      <inertia ixx="2.04599e-06" ixy="0" ixz="0" iyy="5.3956e-07" iyz="0" izz="2.09023e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_ring_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_ring_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_ring_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00436 0.01556 0.00682" rpy="0 0 0" />
+      <mass value="0.0103" />
+      <inertia ixx="1.5669e-06" ixy="0" ixz="0" iyy="2.959e-07" iyz="0" izz="1.57589e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_ring_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/ring_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/ring_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_ring_tip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/ring_tip.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/ring_tip.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_little_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_little_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_little_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00046 0.01387 0.0085" rpy="0 0 0" />
+      <mass value="0.01111" />
+      <inertia ixx="2.04599e-06" ixy="0" ixz="0" iyy="5.527e-07" iyz="0" izz="2.07708e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_little_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_little_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/left_little_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00407 0.01192 0.00728" rpy="0 0 0" />
+      <mass value="0.00839" />
+      <inertia ixx="9.3539e-07" ixy="0" ixz="0" iyy="2.4681e-07" iyz="0" izz="9.3794e-07" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_little_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/little_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/little_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_little_tip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/little_tip.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/little_tip.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_palm_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00132 0.00039 0.07415" rpy="0 0 0" />
+      <mass value="0.41238" />
+      <inertia ixx="0.00078835939" ixy="0" ixz="0" iyy="0.00066648352" iyz="0" izz="0.00026678122" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_palm_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00738877558 0.00286851436 0.049199001" rpy="0 0 0" />
+      <mass value="0.01" />
+      <inertia ixx="7.42627311e-05" ixy="0" ixz="0" iyy="4.54002454e-05" iyz="0" izz="3.50303789e-05" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_palm_3">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_3.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_3.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.0145080708 -0.00297062755 0.0599886431" rpy="0 0 0" />
+      <mass value="0.01" />
+      <inertia ixx="7.44290151e-05" ixy="0" ixz="0" iyy="4.06594933e-05" iyz="0" izz="4.2483239e-05" />
+    </inertial>
+  </link>
+  <link name="${prefix}left_hand_palm_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00135083433 -0.00241176673 -0.00177409386" rpy="0 0 0" />
+      <mass value="0.00449423213" />
+      <inertia ixx="2.7734343e-07" ixy="0" ixz="0" iyy="1.25941926e-06" iyz="0" izz="1.53055307e-06" />
+    </inertial>
+  </link>
+  <joint name="${prefix}left_hand_thumb_1_joint" type="revolute">
+    <origin xyz="0.01836 -0.027241 0.070511" rpy="0 0 0" />
+    <parent link="${prefix}left_hand_base_link" />
+    <child link="${prefix}left_hand_thumb_1" />
+    <axis xyz="8.7274e-05 0 1" />
+    <limit lower="0" upper="2.0943951" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}left_hand_thumb_2_joint" type="revolute">
+    <origin xyz="0.005034 -0.01349 -0.0049121" rpy="1.5707 5.55111512e-17 -1.5708" />
+    <parent link="${prefix}left_hand_thumb_1" />
+    <child link="${prefix}left_hand_thumb_2" />
+    <axis xyz="0 0 1" />
+    <limit lower="0" upper="0.474555024" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}left_hand_thumb_3_joint" type="revolute">
+    <origin xyz="0.033907 0.034601 -0.0029656" rpy="0 0 0" />
+    <parent link="${prefix}left_hand_thumb_2" />
+    <child link="${prefix}left_hand_thumb_3" />
+    <axis xyz="0 0 1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}left_hand_thumb_2_joint" multiplier="1.2953" offset="0" />
+  </joint>
+  <joint name="${prefix}left_hand_thumb_4_joint" type="revolute">
+    <origin xyz="0.01441 0.014648 0.0013" rpy="0 0 0" />
+    <parent link="${prefix}left_hand_thumb_3" />
+    <child link="${prefix}left_hand_thumb_4" />
+    <axis xyz="0 0 1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}left_hand_thumb_3_joint" multiplier="0.8962" offset="0" />
+  </joint>
+  <joint name="${prefix}left_hand_thumb_force_sensor_fixed" type="fixed">
+    <origin xyz="0.0082761 0.019128 0.0068" rpy="1.5194 0.0515 -2.3562" />
+    <parent link="${prefix}left_hand_thumb_4" />
+    <child link="${prefix}left_hand_thumb_force_sensor" />
+  </joint>
+  <joint name="${prefix}left_hand_thumb_tip_fixed" type="fixed">
+    <origin xyz="0.016676 0.025314 0.0067577" rpy="1.8172 -1.5641 -3.1286" />
+    <parent link="${prefix}left_hand_thumb_4" />
+    <child link="${prefix}left_hand_thumb_tip" />
+  </joint>
+  <joint name="${prefix}left_hand_index_1_joint" type="revolute">
+    <origin xyz="0.00070753 -0.034377 0.13554" rpy="1.6319 0 0" />
+    <parent link="${prefix}left_hand_base_link" />
+    <child link="${prefix}left_hand_index_1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="1.52855936" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}left_hand_index_2_joint" type="revolute">
+    <origin xyz="0.0031056 0.032854 -0.001" rpy="0 0 0" />
+    <parent link="${prefix}left_hand_index_1" />
+    <child link="${prefix}left_hand_index_2" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}left_hand_index_1_joint" multiplier="1.1545" offset="0" />
+  </joint>
+  <joint name="${prefix}left_hand_index_force_sensor_fixed" type="fixed">
+    <origin xyz="0.005139 0.028671 -0.0059996" rpy="-2.1954 1.4829 -2.3749" />
+    <parent link="${prefix}left_hand_index_2" />
+    <child link="${prefix}left_hand_index_force_sensor" />
+  </joint>
+  <joint name="${prefix}left_hand_index_tip_fixed" type="fixed">
+    <origin xyz="0.0049188 0.039631 -0.006" rpy="-2.1925 1.5073 -1.8461" />
+    <parent link="${prefix}left_hand_index_2" />
+    <child link="${prefix}left_hand_index_tip" />
+  </joint>
+  <joint name="${prefix}left_hand_middle_1_joint" type="revolute">
+    <origin xyz="0.00070746 -0.015767 0.13648" rpy="1.5708 0 0" />
+    <parent link="${prefix}left_hand_base_link" />
+    <child link="${prefix}left_hand_middle_1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="1.52855936" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}left_hand_middle_2_joint" type="revolute">
+    <origin xyz="0.0031056 0.032854 -0.001" rpy="0 0 0" />
+    <parent link="${prefix}left_hand_middle_1" />
+    <child link="${prefix}left_hand_middle_2" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}left_hand_middle_1_joint" multiplier="1.1545" offset="0" />
+  </joint>
+  <joint name="${prefix}left_hand_middle_force_sensor_fixed" type="fixed">
+    <origin xyz="0.0059655 0.031551 -0.0060998" rpy="-2.9405 1.5184 -3.14158531" />
+    <parent link="${prefix}left_hand_middle_2" />
+    <child link="${prefix}left_hand_middle_force_sensor" />
+  </joint>
+  <joint name="${prefix}left_hand_middle_tip_fixed" type="fixed">
+    <origin xyz="0.0059647 0.042512 -0.0060998" rpy="-0.3273 1.5691 1.63621709e-14" />
+    <parent link="${prefix}left_hand_middle_2" />
+    <child link="${prefix}left_hand_middle_tip" />
+  </joint>
+  <joint name="${prefix}left_hand_ring_1_joint" type="revolute">
+    <origin xyz="0.00070746 0.0030876 0.13643" rpy="1.5184 0 0" />
+    <parent link="${prefix}left_hand_base_link" />
+    <child link="${prefix}left_hand_ring_1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="1.52855936" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}left_hand_ring_2_joint" type="revolute">
+    <origin xyz="0.0031056 0.032854 -0.001" rpy="0 0 0" />
+    <parent link="${prefix}left_hand_ring_1" />
+    <child link="${prefix}left_hand_ring_2" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}left_hand_ring_1_joint" multiplier="1.1545" offset="0" />
+  </joint>
+  <joint name="${prefix}left_hand_ring_force_sensor_fixed" type="fixed">
+    <origin xyz="0.005139 0.028671 -0.0059996" rpy="2.4366 1.5033 2.2541" />
+    <parent link="${prefix}left_hand_ring_2" />
+    <child link="${prefix}left_hand_ring_force_sensor" />
+  </joint>
+  <joint name="${prefix}left_hand_ring_tip_fixed" type="fixed">
+    <origin xyz="0.0049188 0.039631 -0.006" rpy="1.5417 1.5157 1.889" />
+    <parent link="${prefix}left_hand_ring_2" />
+    <child link="${prefix}left_hand_ring_tip" />
+  </joint>
+  <joint name="${prefix}left_hand_little_1_joint" type="revolute">
+    <origin xyz="0.00070753 0.021094 0.13531" rpy="1.4661 0 0" />
+    <parent link="${prefix}left_hand_base_link" />
+    <child link="${prefix}left_hand_little_1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="1.52855936" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}left_hand_little_2_joint" type="revolute">
+    <origin xyz="0.0031057 0.032854 -0.001" rpy="0 0 0" />
+    <parent link="${prefix}left_hand_little_1" />
+    <child link="${prefix}left_hand_little_2" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}left_hand_little_1_joint" multiplier="1.1545" offset="0" />
+  </joint>
+  <joint name="${prefix}left_hand_little_force_sensor_fixed" type="fixed">
+    <origin xyz="0.0051314 0.021582 -0.0063543" rpy="2.0609 1.4616 1.858" />
+    <parent link="${prefix}left_hand_little_2" />
+    <child link="${prefix}left_hand_little_force_sensor" />
+  </joint>
+  <joint name="${prefix}left_hand_little_tip_fixed" type="fixed">
+    <origin xyz="0.0051203 0.032544 -0.0063511" rpy="1.554 1.4608 1.8824" />
+    <parent link="${prefix}left_hand_little_2" />
+    <child link="${prefix}left_hand_little_tip" />
+  </joint>
+  <joint name="${prefix}left_hand_palm_1_fixed" type="fixed">
+    <origin xyz="0 0 0.0305" rpy="0 0 0" />
+    <parent link="${prefix}left_hand_base_link" />
+    <child link="${prefix}left_hand_palm_1" />
+  </joint>
+  <joint name="${prefix}left_hand_palm_2_fixed" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="${prefix}left_hand_palm_1" />
+    <child link="${prefix}left_hand_palm_2" />
+  </joint>
+  <joint name="${prefix}left_hand_palm_3_fixed" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="${prefix}left_hand_palm_2" />
+    <child link="${prefix}left_hand_palm_3" />
+  </joint>
+  <joint name="${prefix}left_hand_palm_force_sensor_fixed" type="fixed">
+    <origin xyz="0.01594 -0.0013505 0.073746" rpy="1.5708 -5.55111512e-17 1.5708" />
+    <parent link="${prefix}left_hand_palm_2" />
+    <child link="${prefix}left_hand_palm_force_sensor" />
+  </joint>
+  </xacro:macro>
+
+  <xacro:macro name="inspire_rh56f1_right" params="prefix:='' parent connected_xyz:='0 0 0' connected_rpy:='0 0 0'">
+    <joint name="${prefix}right_hand_base_link_mount" type="fixed">
+      <origin xyz="${connected_xyz}" rpy="${connected_rpy}" />
+      <parent link="${parent}" />
+      <child link="${prefix}right_hand_base_link" />
+    </joint>
+  <link name="${prefix}right_hand_base_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/base_link.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/base_link.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_palm_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00132 0.00039 0.07415" rpy="0 0 0" />
+      <mass value="0.41238" />
+      <inertia ixx="0.00078835939" ixy="0" ixz="0" iyy="0.00066648352" iyz="0" izz="0.00026678122" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_palm_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00780742987 -0.00181684243 0.0484726926" rpy="0 0 0" />
+      <mass value="0.01" />
+      <inertia ixx="7.53775884e-05" ixy="0" ixz="0" iyy="4.62768853e-05" iyz="0" izz="3.55364071e-05" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_palm_3">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_3.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_3.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.0145087315 0.00297298156 0.0599801852" rpy="0 0 0" />
+      <mass value="0.01" />
+      <inertia ixx="7.4422919e-05" ixy="0" ixz="0" iyy="4.06574859e-05" iyz="0" izz="4.24785219e-05" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_palm_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/palm_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.0013501538 -0.0024117626 -0.00177409298" rpy="0 0 0" />
+      <mass value="0.00449423927" />
+      <inertia ixx="2.77343347e-07" ixy="0" ixz="0" iyy="1.25942538e-06" iyz="0" izz="1.53055908e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_thumb_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_thumb_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_thumb_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00015 0.00544 -0.00482" rpy="0 0 0" />
+      <mass value="0.0168" />
+      <inertia ixx="7.3387e-07" ixy="0" ixz="0" iyy="2.7925e-07" iyz="0" izz="5.8189e-07" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_thumb_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_thumb_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_thumb_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.0238 0.01042 0.00478" rpy="0 0 0" />
+      <mass value="0.06526" />
+      <inertia ixx="1.378224e-05" ixy="0" ixz="0" iyy="1.184013e-05" iyz="0" izz="2.249189e-05" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_thumb_3">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_thumb_3.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_thumb_3.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.01255 0.00331 0.00799" rpy="0 0 0" />
+      <mass value="0.01333" />
+      <inertia ixx="1.41987e-06" ixy="0" ixz="0" iyy="1.18482e-06" iyz="0" izz="1.6921e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_thumb_4">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_thumb_4.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_thumb_4.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.0102 0.00886 0.0067" rpy="0 0 0" />
+      <mass value="0.01144" />
+      <inertia ixx="9.4221e-07" ixy="0" ixz="0" iyy="3.9966e-07" iyz="0" izz="9.4781e-07" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_thumb_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/thumb_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/thumb_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_thumb_tip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/thumb_tip.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/thumb_tip.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_index_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_index_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_index_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00046 0.01509 0.0061" rpy="0 0 0" />
+      <mass value="0.01111" />
+      <inertia ixx="2.04599e-06" ixy="0" ixz="0" iyy="5.4029e-07" iyz="0" izz="2.0895e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_index_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_index_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_index_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00436 0.01623 0.00502" rpy="0 0 0" />
+      <mass value="0.0103" />
+      <inertia ixx="1.5669e-06" ixy="0" ixz="0" iyy="2.9717e-07" iyz="0" izz="1.57463e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_index_tip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/index_tip.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/index_tip.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_middle_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_middle_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_middle_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00046 0.01468 0.00701" rpy="0 0 0" />
+      <mass value="0.01111" />
+      <inertia ixx="2.04599e-06" ixy="0" ixz="0" iyy="5.3491e-07" iyz="0" izz="2.09487e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_middle_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_middle_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_middle_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00402 0.01731 0.006" rpy="0 0 0" />
+      <mass value="0.01122" />
+      <inertia ixx="1.92755e-06" ixy="0" ixz="0" iyy="3.2973e-07" iyz="0" izz="1.95229e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_middle_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/middle_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/middle_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_middle_tip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/middle_tip.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/middle_tip.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_ring_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_ring_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_ring_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00046 0.0143 0.00777" rpy="0 0 0" />
+      <mass value="0.01111" />
+      <inertia ixx="2.04599e-06" ixy="0" ixz="0" iyy="5.3956e-07" iyz="0" izz="2.09023e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_ring_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_ring_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_ring_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00436 0.01556 0.00682" rpy="0 0 0" />
+      <mass value="0.0103" />
+      <inertia ixx="1.5669e-06" ixy="0" ixz="0" iyy="2.959e-07" iyz="0" izz="1.57589e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_ring_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/ring_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/ring_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_ring_tip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/ring_tip.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/ring_tip.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_little_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_little_1.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_little_1.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.00046 0.01387 0.0085" rpy="0 0 0" />
+      <mass value="0.01111" />
+      <inertia ixx="2.04599e-06" ixy="0" ixz="0" iyy="5.527e-07" iyz="0" izz="2.07708e-06" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_little_2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_little_2.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/right_little_2.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.00407 0.01192 0.00728" rpy="0 0 0" />
+      <mass value="0.00839" />
+      <inertia ixx="9.3539e-07" ixy="0" ixz="0" iyy="2.4681e-07" iyz="0" izz="9.3794e-07" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_little_force_sensor">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/little_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/little_force_sensor.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <link name="${prefix}right_hand_little_tip">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/little_tip.STL" scale="1 1 1" />
+      </geometry>
+      <material name="openarm_inspire_hand_material" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://openarm_description/meshes/ee/rh56f1/little_tip.STL" scale="1 1 1" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-6" />
+      <inertia ixx="1e-9" ixy="0" ixz="0" iyy="1e-9" iyz="0" izz="1e-9" />
+    </inertial>
+  </link>
+  <joint name="${prefix}right_hand_palm_1_fixed" type="fixed">
+    <origin xyz="0 0 0.0305" rpy="0 0 0" />
+    <parent link="${prefix}right_hand_base_link" />
+    <child link="${prefix}right_hand_palm_1" />
+  </joint>
+  <joint name="${prefix}right_hand_palm_2_fixed" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="${prefix}right_hand_palm_1" />
+    <child link="${prefix}right_hand_palm_2" />
+  </joint>
+  <joint name="${prefix}right_hand_palm_3_fixed" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="${prefix}right_hand_palm_2" />
+    <child link="${prefix}right_hand_palm_3" />
+  </joint>
+  <joint name="${prefix}right_hand_palm_force_sensor_fixed" type="fixed">
+    <origin xyz="0.0159401948 -0.00135045394 0.0737460952" rpy="1.57079633 -5.55111512e-17 1.57079633" />
+    <parent link="${prefix}right_hand_palm_2" />
+    <child link="${prefix}right_hand_palm_force_sensor" />
+  </joint>
+  <joint name="${prefix}right_hand_thumb_1_joint" type="revolute">
+    <origin xyz="0.01836 0.027241 0.070511" rpy="0 0 0" />
+    <parent link="${prefix}right_hand_base_link" />
+    <child link="${prefix}right_hand_thumb_1" />
+    <axis xyz="8.7274e-05 0 -1" />
+    <limit lower="0" upper="2.0943951" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}right_hand_thumb_2_joint" type="revolute">
+    <origin xyz="0.0047995 0.013396 -0.0052536" rpy="1.5707 5.55111512e-17 -1.5708" />
+    <parent link="${prefix}right_hand_thumb_1" />
+    <child link="${prefix}right_hand_thumb_2" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="0.474555024" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}right_hand_thumb_3_joint" type="revolute">
+    <origin xyz="-0.029155 0.03869 -0.0032" rpy="0 0 0" />
+    <parent link="${prefix}right_hand_thumb_2" />
+    <child link="${prefix}right_hand_thumb_3" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}right_hand_thumb_2_joint" multiplier="1.2953" offset="0" />
+  </joint>
+  <joint name="${prefix}right_hand_thumb_4_joint" type="revolute">
+    <origin xyz="-0.01441 0.014648 0.0013" rpy="0 0 0" />
+    <parent link="${prefix}right_hand_thumb_3" />
+    <child link="${prefix}right_hand_thumb_4" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}right_hand_thumb_3_joint" multiplier="0.8962" offset="0" />
+  </joint>
+  <joint name="${prefix}right_hand_thumb_force_sensor_fixed" type="fixed">
+    <origin xyz="-0.0082761 0.019128 0.0068" rpy="-1.6222 -0.051489 -0.78543" />
+    <parent link="${prefix}right_hand_thumb_4" />
+    <child link="${prefix}right_hand_thumb_force_sensor" />
+  </joint>
+  <joint name="${prefix}right_hand_thumb_tip_fixed" type="fixed">
+    <origin xyz="-0.017405 0.025196 0.0068001" rpy="-1.2971 1.5647 0.01425" />
+    <parent link="${prefix}right_hand_thumb_4" />
+    <child link="${prefix}right_hand_thumb_tip" />
+  </joint>
+  <joint name="${prefix}right_hand_index_1_joint" type="revolute">
+    <origin xyz="0.00070751 0.034376 0.13554" rpy="1.5097 0 0" />
+    <parent link="${prefix}right_hand_base_link" />
+    <child link="${prefix}right_hand_index_1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="1.52855936" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}right_hand_index_2_joint" type="revolute">
+    <origin xyz="0.0031056 0.032854 0.001" rpy="0 0 0" />
+    <parent link="${prefix}right_hand_index_1" />
+    <child link="${prefix}right_hand_index_2" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}right_hand_index_1_joint" multiplier="1.1545" offset="0" />
+  </joint>
+  <joint name="${prefix}right_hand_index_tip_fixed" type="fixed">
+    <origin xyz="0.0049188 0.039631 0.006" rpy="1.5446 1.5064 1.892" />
+    <parent link="${prefix}right_hand_index_2" />
+    <child link="${prefix}right_hand_index_tip" />
+  </joint>
+  <joint name="${prefix}right_hand_middle_1_joint" type="revolute">
+    <origin xyz="0.00070746 0.015767 0.13648" rpy="1.5708 0 0" />
+    <parent link="${prefix}right_hand_base_link" />
+    <child link="${prefix}right_hand_middle_1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="1.52855936" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}right_hand_middle_2_joint" type="revolute">
+    <origin xyz="0.0031056 0.032854 0.001" rpy="0 0 0" />
+    <parent link="${prefix}right_hand_middle_1" />
+    <child link="${prefix}right_hand_middle_2" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}right_hand_middle_1_joint" multiplier="1.1545" offset="0" />
+  </joint>
+  <joint name="${prefix}right_hand_middle_force_sensor_fixed" type="fixed">
+    <origin xyz="0.0059655 0.031551 0.0060998" rpy="-2.9405 1.5184 -3.14158531" />
+    <parent link="${prefix}right_hand_middle_2" />
+    <child link="${prefix}right_hand_middle_force_sensor" />
+  </joint>
+  <joint name="${prefix}right_hand_middle_tip_fixed" type="fixed">
+    <origin xyz="0.0059647 0.042512 0.0060998" rpy="-0.3273 1.5691 1.63621709e-14" />
+    <parent link="${prefix}right_hand_middle_2" />
+    <child link="${prefix}right_hand_middle_tip" />
+  </joint>
+  <joint name="${prefix}right_hand_ring_1_joint" type="revolute">
+    <origin xyz="0.00070746 -0.0030876 0.13643" rpy="1.6232 0 0" />
+    <parent link="${prefix}right_hand_base_link" />
+    <child link="${prefix}right_hand_ring_1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="1.52855936" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}right_hand_ring_2_joint" type="revolute">
+    <origin xyz="0.0031056 0.032854 0.001" rpy="0 0 0" />
+    <parent link="${prefix}right_hand_ring_1" />
+    <child link="${prefix}right_hand_ring_2" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}right_hand_ring_1_joint" multiplier="1.1545" offset="0" />
+  </joint>
+  <joint name="${prefix}right_hand_ring_force_sensor_fixed" type="fixed">
+    <origin xyz="0.005139 0.028671 0.0059996" rpy="-2.2589 1.4899 -2.4386" />
+    <parent link="${prefix}right_hand_ring_2" />
+    <child link="${prefix}right_hand_ring_force_sensor" />
+  </joint>
+  <joint name="${prefix}right_hand_ring_tip_fixed" type="fixed">
+    <origin xyz="0.0049188 0.039631 0.006" rpy="-1.5409 1.5145 -1.1936" />
+    <parent link="${prefix}right_hand_ring_2" />
+    <child link="${prefix}right_hand_ring_tip" />
+  </joint>
+  <joint name="${prefix}right_hand_little_1_joint" type="revolute">
+    <origin xyz="0.00070753 -0.021451 0.13527" rpy="1.6755 0 0" />
+    <parent link="${prefix}right_hand_base_link" />
+    <child link="${prefix}right_hand_little_1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="1.52855936" effort="10" velocity="3" />
+  </joint>
+  <joint name="${prefix}right_hand_little_2_joint" type="revolute">
+    <origin xyz="0.0031057 0.032854 0.001" rpy="0 0 0" />
+    <parent link="${prefix}right_hand_little_1" />
+    <child link="${prefix}right_hand_little_2" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="10" velocity="3" />
+      <mimic joint="${prefix}right_hand_little_1_joint" multiplier="1.1545" offset="0" />
+  </joint>
+  <joint name="${prefix}right_hand_little_force_sensor_fixed" type="fixed">
+    <origin xyz="0.0051314 0.021582 0.0059959" rpy="-1.9859 1.443 -2.1833" />
+    <parent link="${prefix}right_hand_little_2" />
+    <child link="${prefix}right_hand_little_force_sensor" />
+  </joint>
+  <joint name="${prefix}right_hand_little_tip_fixed" type="fixed">
+    <origin xyz="0.0051203 0.032544 0.0059927" rpy="-1.5577 1.4597 -1.2296" />
+    <parent link="${prefix}right_hand_little_2" />
+    <child link="${prefix}right_hand_little_tip" />
+  </joint>
+  </xacro:macro>
+
+</robot>
