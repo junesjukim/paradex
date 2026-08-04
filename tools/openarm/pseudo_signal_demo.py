@@ -218,7 +218,7 @@ def run_session(args):
 
     home_pose = controller.get_data()["position"]
     limiter = _PoseCommandLimiter(home_pose, 0.0)
-    resume_pending = False
+    resume_pending = True
     total_ticks = int(round(args.duration * args.rate))
     loop_start = time.perf_counter()
 
@@ -243,12 +243,12 @@ def run_session(args):
             counters["fresh"] += 1
             wrist = data["Right"]["wrist"]
             if resume_pending:
-                # Clutch re-engaged: re-anchor the limiter on the pose the robot
-                # is actually holding so the operator's hand can have moved.
-                limiter = _PoseCommandLimiter(
-                    controller.get_data()["position"], data["time"]
-                )
+                # Clutch re-engaged.  Keep last_sent_pose (the pose the robot was
+                # last commanded to) and only re-reference the operator's hand,
+                # so re-engaging never produces a command jump -- the operator is
+                # free to have moved their hand while the clutch was out.
                 limiter.last_raw_pose = np.asarray(wrist, dtype=float).copy()
+                limiter.last_sample_time = float(data["time"])
                 resume_pending = False
                 counters["clutch_reanchors"] += 1
             filtered, _translation, _rotation = limiter.filter(wrist, data["time"])

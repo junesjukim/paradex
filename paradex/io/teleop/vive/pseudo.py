@@ -808,48 +808,60 @@ class PseudoViveManusSource(ViveManusROSReceiver):
         live = {
             source: self._source_is_live(source, elapsed) for source in DROPOUT_SOURCES
         }
-        if not all(live.values()):
-            self.stats["dropout_ticks"] += 1
+        dropped = not all(live.values())
+
+        # Convert outside the lock, exactly like the real ROS callbacks do.
+        vive_right = None
+        if live["vive_right"]:
+            message = make_fake_pose_stamped_from_matrix(
+                self._noisy_vive_transform(right_pose, "vive_right"),
+                frame_id=self._vive_frame_id,
+                stamp=timestamp,
+            )
+            vive_right = (
+                apply_vive_tracker_mount_rotation(pose_to_matrix(message.pose)),
+                str(message.header.frame_id),
+            )
+        vive_left = None
+        if self.hand_side == "bimanual" and live["vive_left"]:
+            message = make_fake_pose_stamped_from_matrix(
+                self._noisy_vive_transform(left_pose, "vive_left"),
+                frame_id=self._vive_left_frame_id,
+                stamp=timestamp,
+            )
+            vive_left = (
+                apply_vive_tracker_mount_rotation(pose_to_matrix(message.pose)),
+                str(message.header.frame_id),
+            )
+        manus = {}
+        for side, message, source in (
+            ("Right", right_message, "manus_right"),
+            ("Left", left_message, "manus_left"),
+        ):
+            if live[source]:
+                manus[side] = (
+                    manus_message_to_frame(message),
+                    manus_ergonomics_to_dict(message.ergonomics),
+                    int(message.glove_id),
+                    _pause_state_from_ergonomics(message.ergonomics),
+                )
 
         with self.lock:
-            if live["vive_right"]:
-                message = make_fake_pose_stamped_from_matrix(
-                    self._noisy_vive_transform(right_pose, "vive_right"),
-                    frame_id=self._vive_frame_id,
-                    stamp=timestamp,
-                )
-                self._vive_right = apply_vive_tracker_mount_rotation(
-                    pose_to_matrix(message.pose)
-                )
+            if vive_right is not None:
+                self._vive_right, self._vive_frame_id = vive_right
                 self._vive_right_time = timestamp
-                self._vive_frame_id = str(message.header.frame_id)
-            if self.hand_side == "bimanual" and live["vive_left"]:
-                message = make_fake_pose_stamped_from_matrix(
-                    self._noisy_vive_transform(left_pose, "vive_left"),
-                    frame_id=self._vive_left_frame_id,
-                    stamp=timestamp,
-                )
-                self._vive_left = apply_vive_tracker_mount_rotation(
-                    pose_to_matrix(message.pose)
-                )
+            if vive_left is not None:
+                self._vive_left, self._vive_left_frame_id = vive_left
                 self._vive_left_time = timestamp
-                self._vive_left_frame_id = str(message.header.frame_id)
-
-            for side, message, source in (
-                ("Right", right_message, "manus_right"),
-                ("Left", left_message, "manus_left"),
-            ):
-                if not live[source]:
-                    continue
-                self._manus_frames[side] = manus_message_to_frame(message)
-                self._manus_ergonomics[side] = manus_ergonomics_to_dict(
-                    message.ergonomics
-                )
+            for side, (frame, ergonomics, glove_id, pause_state) in manus.items():
+                self._manus_frames[side] = frame
+                self._manus_ergonomics[side] = ergonomics
                 self._manus_times[side] = timestamp
-                self._manus_glove_ids[side] = int(message.glove_id)
+                self._manus_glove_ids[side] = glove_id
                 if side == "Left":
-                    self._pause_state = _pause_state_from_ergonomics(message.ergonomics)
-
+                    self._pause_state = pause_state
+            if dropped:
+                self.stats["dropout_ticks"] += 1
             if self._pause_state == 1:
                 self.stats["pause_ticks"] += 1
             self.stats["ticks"] += 1

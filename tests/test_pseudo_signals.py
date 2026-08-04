@@ -386,6 +386,8 @@ def test_injected_pops_exceed_the_pose_command_limiter_thresholds():
     source = make_source(pops=True, pop_probability=0.02, seed=5)
     limiter = None
     rejected = 0
+    translations = []
+    rotations = []
     for _ in range(1500):
         data = source.get_data()
         if data["Right"] is None:
@@ -394,11 +396,27 @@ def test_injected_pops_exceed_the_pose_command_limiter_thresholds():
         if limiter is None:
             limiter = capture_module._PoseCommandLimiter(wrist, data["time"])
             continue
-        filtered, _translation, _rotation = limiter.filter(wrist, data["time"])
+        filtered, translation, rotation = limiter.filter(wrist, data["time"])
+        translations.append(translation)
+        rotations.append(rotation)
         if filtered is None:
             rejected += 1
     assert source.get_stats()["pop_count"] > 0
     assert rejected >= source.get_stats()["pop_count"]
+    # The most permissive limit the limiter can ever apply: dt is capped at
+    # _VIVE_MAX_COMMAND_DT_S, so 0.70*0.05 + 0.003 m and 240*0.05 + 1.5 deg.
+    most_permissive_translation = (
+        capture_module._VIVE_MAX_LINEAR_SPEED_M_S
+        * capture_module._VIVE_MAX_COMMAND_DT_S
+        + capture_module._VIVE_POSITION_MARGIN_M
+    )
+    most_permissive_rotation = (
+        capture_module._VIVE_MAX_ANGULAR_SPEED_DEG_S
+        * capture_module._VIVE_MAX_COMMAND_DT_S
+        + capture_module._VIVE_ROTATION_MARGIN_DEG
+    )
+    assert max(translations) > most_permissive_translation
+    assert max(rotations) > most_permissive_rotation
     source.end()
 
 
@@ -712,6 +730,19 @@ def test_nan_command_is_rejected_and_counted():
     controller.end()
 
 
+def test_nan_pose_command_is_rejected_without_poisoning_the_state():
+    controller = PseudoOpenArmController(side="right", clock="virtual")
+    before = controller.get_data()["qpos"].copy()
+    bad = np.eye(4)
+    bad[0, 3] = np.nan
+    controller.move(bad)
+    controller.step()
+    assert controller.get_stats()["nan_commands"] == 1
+    assert np.all(np.isfinite(controller.get_data()["qpos"]))
+    np.testing.assert_allclose(controller.get_data()["command_qpos"], before)
+    controller.end()
+
+
 def test_fake_joint_state_publisher_uses_a_scrambled_name_order():
     publisher = FakeJointStatePublisher()
     ordered = tuple(sorted(JOINT_STATE_NAME_ORDER))
@@ -761,6 +792,35 @@ def test_controller_round_trips_its_own_published_joint_state():
     expected = controller.get_data()["qpos"].copy()
     assert controller.ingest_joint_state(controller.publish_joint_state()) is True
     np.testing.assert_allclose(controller.get_data()["qpos"], expected)
+    controller.end()
+
+
+def test_controller_wall_clock_mode_steps_from_a_background_thread():
+    controller = PseudoOpenArmController(side="right", clock="wall", rate=200.0)
+    target = controller.get_data()["position"].copy()
+    target[:3, 3] += [0.03, 0.0, 0.03]
+    controller.move(target)
+    deadline = time.monotonic() + 3.0
+    while controller.get_stats()["steps"] < 50 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    data = controller.get_data()
+    assert controller.get_stats()["steps"] >= 50
+    assert np.all(np.isfinite(data["position"]))
+    assert isinstance(data["time"], float)
+    controller.end()
+    assert controller.control_thread is not None
+    assert not controller.control_thread.is_alive()
+
+
+def test_stop_while_the_control_loop_is_running_does_not_crash(tmp_path):
+    controller = PseudoOpenArmController(side="right", clock="wall", rate=500.0)
+    save_path = tmp_path / "arm"
+    controller.start(str(save_path))
+    time.sleep(0.15)
+    controller.stop()
+    time.sleep(0.05)
+    assert controller.is_error() is False
+    assert np.load(save_path / "position.npy").shape[1] == 7
     controller.end()
 
 

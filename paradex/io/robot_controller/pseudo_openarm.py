@@ -478,13 +478,11 @@ class PseudoOpenArmController:
         step_limit = ACTUATED_VELOCITY * dt * self.velocity_scale
         delta = desired - command
         clamped = np.clip(delta, -step_limit, step_limit)
-        self.stats["velocity_clamps"] += int(np.count_nonzero(clamped != delta))
+        velocity_clamps = int(np.count_nonzero(clamped != delta))
         command = command + clamped
 
         clipped = np.clip(command, ACTUATED_LOWER, ACTUATED_UPPER)
         clip_mask = clipped != command
-        self.joint_limit_clips += clip_mask.astype(np.int64)
-        self.stats["joint_limit_clips"] += int(np.count_nonzero(clip_mask))
         command = clipped
 
         alpha = (
@@ -493,6 +491,9 @@ class PseudoOpenArmController:
             else 1.0 - float(np.exp(-dt / self.tracking_time_constant))
         )
         with self.lock:
+            self.stats["velocity_clamps"] += velocity_clamps
+            self.stats["joint_limit_clips"] += int(np.count_nonzero(clip_mask))
+            self.joint_limit_clips += clip_mask.astype(np.int64)
             previous = self.sensed_qpos.copy()
             sensed = previous + alpha * (command - previous)
             if self.sensor_noise_rad > 0.0:
@@ -522,13 +523,19 @@ class PseudoOpenArmController:
                 else self._forward_kinematics(command)
             )
             with self.lock:
-                self.data["time"].append(self._sample_time())
-                self.data["position"].append(sensed[self.arm_slots].copy())
-                self.data["hand_position"].append(sensed[self.hand_slots].copy())
-                self.data["full_position"].append(sensed.copy())
-                self.data["command"].append(command[self.arm_slots].copy())
-                self.data["velocity"].append(self.sensed_qvel[self.arm_slots].copy())
-                self.data["action"].append(np.asarray(action_pose, dtype=np.float64).copy())
+                # stop() may have cleared the buffer while FK was running.
+                if self.save_event.is_set() and self.data is not None:
+                    self.data["time"].append(self._sample_time())
+                    self.data["position"].append(sensed[self.arm_slots].copy())
+                    self.data["hand_position"].append(sensed[self.hand_slots].copy())
+                    self.data["full_position"].append(sensed.copy())
+                    self.data["command"].append(command[self.arm_slots].copy())
+                    self.data["velocity"].append(
+                        self.sensed_qvel[self.arm_slots].copy()
+                    )
+                    self.data["action"].append(
+                        np.asarray(action_pose, dtype=np.float64).copy()
+                    )
         return sensed
 
     def _sample_time(self):
