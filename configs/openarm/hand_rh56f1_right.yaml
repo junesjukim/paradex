@@ -1,0 +1,87 @@
+side: right
+joint_limit_margin: 0.01
+missing_source_policy: hold
+rest_pose:
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+joints:
+  thumb_1:
+    source:
+    - ThumbMCPSpread
+    weights:
+    - 1.0
+    offset: 0.0
+    direction: 1.0
+    scale: 0.027925268
+    lower: 0.0
+    upper: 2.0943951
+  thumb_2:
+    source:
+    - ThumbMCPStretch
+    weights:
+    - 1.0
+    offset: 0.0
+    direction: 1.0
+    scale: 0.007125450810810811
+    lower: 0.0
+    upper: 0.474555024
+  index_1:
+    source:
+    - IndexMCPStretch
+    - IndexPIPStretch
+    - IndexDIPStretch
+    weights:
+    - 0.4
+    - 0.4
+    - 0.2
+    offset: 0.0
+    direction: 1.0
+    scale: 0.0290784913126189
+    lower: 0.0
+    upper: 1.52855936
+  middle_1:
+    source:
+    - MiddleMCPStretch
+    - MiddlePIPStretch
+    - MiddleDIPStretch
+    weights:
+    - 0.4
+    - 0.4
+    - 0.2
+    offset: 0.0
+    direction: 1.0
+    scale: 0.0290784913126189
+    lower: 0.0
+    upper: 1.52855936
+  ring_1:
+    source:
+    - RingMCPStretch
+    - RingPIPStretch
+    - RingDIPStretch
+    weights:
+    - 0.4
+    - 0.4
+    - 0.2
+    offset: 0.0
+    direction: 1.0
+    scale: 0.0290784913126189
+    lower: 0.0
+    upper: 1.52855936
+  little_1:
+    source:
+    - PinkyMCPStretch
+    - PinkyPIPStretch
+    - PinkyDIPStretch
+    weights:
+    - 0.4
+    - 0.4
+    - 0.2
+    offset: 0.0
+    direction: 1.0
+    scale: 0.0290784913126189
+    lower: 0.0
+    upper: 1.52855936
