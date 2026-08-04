@@ -1,0 +1,12 @@
+{
+    "robot": {
+        "ip": "127.0.0.1",
+        "cam_list": [],
+        "zed_cam_list": [
+            "15200224",
+            "36150681"
+        ],
+        "role": "main",
+        "comment": "Main workstation, keyed by the unix account name because paradex.utils.system derives pc_name from the home directory. cam_list is the machine-vision (PySpin/Aravis) rig this PC's capture daemon owns; paraoffice has none, so it is empty. The ZED cameras live under zed_cam_list because they are driven by the ZED SDK, not by the capture daemon: 15200224 is the ZED Mini (USB3) and 36150681 a ZED 2i (USB3). ZED 2i 38895052 is intentionally absent - it currently sits on a USB-2 port and the SDK cannot enumerate it; move it to USB3 and add it here. ip is loopback because this host only talks to itself today; its lab-subnet address is not assigned yet."
+    }
+}

@@ -1,0 +1,5 @@
+{
+    "_comment": "PLACEHOLDER gain/exposure. This file is the per-serial override table read by get_camera_config(); the machine-vision backends (PySpin, Aravis) look entries up by serial and ignore anything they do not recognise, so the leading _comment key is harmless. paraoffice has no PySpin/Aravis cameras yet - the two entries below are the USB3 ZED cameras and carry the repo-default gain/exposure purely as a starting point. ZED SDK gain/exposure are 0-100 percentages, so these numbers are NOT valid ZED settings; measure and replace them before trusting them. ZED 2i 38895052 is omitted because it is on a USB-2 port and the SDK cannot see it.",
+    "15200224": {"gain": 9.0, "exposure": 2500.0},
+    "36150681": {"gain": 9.0, "exposure": 2500.0}
+}
