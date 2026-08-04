@@ -34,10 +34,18 @@ Required::
 
 Optional (the rig degrades gracefully if absent)::
 
-    validate(timeout: float = 5.0)
+    wait_until_streaming(timeout: float) -> bool
+        A direct readiness signal.  Without it the rig falls back to polling
+        ``get_data()["frame_id"]``, which works but is coarser.
     snapshot(path: str) -> None
-    wait_until_streaming(timeout: float) -> bool   # faster readiness barrier
+        Write one frame to ``path``.  Without it the rig encodes
+        ``get_data()["image"]`` itself.
     stats() -> dict
+        Merged into :meth:`TeleopCameraRig.stats` under ``"backend"``.
+
+Note the rig does **not** call ``backend.validate()``.  It implements its own
+``validate()`` on top of frame progress, so that one honest liveness check
+covers every backend whether or not it chose to implement one.
 
 On-disk contract - by the time ``stop()`` returns, the backend must have written
 into its ``save_path``::
