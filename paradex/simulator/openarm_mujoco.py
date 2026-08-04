@@ -18,6 +18,7 @@ the project::
     with sim.recorder("/tmp/out.mp4", fps=30) as rec:
         for q in trajectory:                    # (N, 28)
             sim.set_qpos(q)
+            sim.step()                          # no-op in kinematic mode
             rec.grab()
 
 Two execution modes are supported:
@@ -30,7 +31,9 @@ Two execution modes are supported:
 ``mode="position"``
     The generated MJCF carries 28 position actuators and 12
     ``<equality><joint>`` constraints implementing the mimic law.  ``set_qpos``
-    writes ``data.ctrl`` and ``step()`` integrates the physics.
+    writes ``data.ctrl`` only -- the robot does not move until you call
+    ``step()`` / ``settle()``, so a render loop **must** step or every frame is
+    identical.
 
 Both modes converge to the same static pose for the same command (see
 ``tests/test_openarm_mujoco.py``).
@@ -49,6 +52,7 @@ if _MUJOCO_GL_DEFAULTED:
 import atexit
 import time
 import weakref
+from types import MappingProxyType
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import cv2
@@ -136,10 +140,33 @@ def _mimic_law() -> Dict[str, Tuple[str, float]]:
 #: ``follower -> (driver, multiplier)``.  Offsets are all zero in this URDF.
 MIMIC_LAW: Dict[str, Tuple[str, float]] = _mimic_law()
 
+
+def _topological_mimic_order(law: Dict[str, Tuple[str, float]]) -> List[str]:
+    """Order followers so every driver is resolved before its dependants.
+
+    Handles chains of arbitrary depth (the URDF only has depth 2 today:
+    ``thumb_4 <- thumb_3 <- thumb_2``) and raises on a cycle.  Deterministic:
+    ties keep ``law``'s insertion order.
+    """
+    order: List[str] = []
+    resolved: set = set()
+    remaining = dict(law)
+    while remaining:
+        ready = [
+            f for f, (driver, _) in remaining.items()
+            if driver not in law or driver in resolved
+        ]
+        if not ready:
+            raise ValueError(f"cyclic <mimic> law among {sorted(remaining)}")
+        for follower in ready:
+            order.append(follower)
+            resolved.add(follower)
+            del remaining[follower]
+    return order
+
+
 #: Topologically sorted follower list (drivers always resolved first).
-_MIMIC_ORDER: List[str] = sorted(
-    MIMIC_LAW, key=lambda f: 1 if MIMIC_LAW[f][0] in MIMIC_LAW else 0
-)
+_MIMIC_ORDER: List[str] = _topological_mimic_order(MIMIC_LAW)
 
 #: "ready" pose -- elbows folded, wrists rotated outwards.
 HOME_QPOS_NAMED: Dict[str, float] = {
@@ -455,8 +482,12 @@ def _add_equality_and_actuators(spec: "mujoco.MjSpec", kp: Dict[str, float]) -> 
         act.target = name
         act.trntype = mujoco.mjtTrn.mjTRN_JOINT
         act.set_to_position(_group_value(name, kp), dampratio=1.0)
-        act.ctrllimited = mujoco.mjtLimited.mjLIMITED_TRUE
-        act.ctrlrange = [float(joint.range[0]), float(joint.range[1])]
+        lo, hi = float(joint.range[0]), float(joint.range[1])
+        if joint.limited != mujoco.mjtLimited.mjLIMITED_FALSE and lo < hi:
+            act.ctrllimited = mujoco.mjtLimited.mjLIMITED_TRUE
+            act.ctrlrange = [lo, hi]
+        else:  # unlimited joint -- ctrlrange [0,0] would pin the command to zero
+            act.ctrllimited = mujoco.mjtLimited.mjLIMITED_FALSE
 
 
 # --------------------------------------------------------------------------- #
@@ -472,8 +503,9 @@ class VideoRecorder:
         with sim.recorder("/tmp/out.mp4", fps=30) as rec:
             for q in traj:
                 sim.set_qpos(q)
+                sim.step()
                 rec.grab()
-        print(rec.n_frames)
+        print(rec.n_frames, rec.result_path)
     """
 
     def __init__(
@@ -495,11 +527,14 @@ class VideoRecorder:
         self.annotate = annotate
 
         self.n_frames = 0
+        #: path of the finished video, or ``None`` if nothing was written
+        self.result_path: Optional[str] = None
         self._writer: Optional[cv2.VideoWriter] = None
         self._tmp_path: Optional[str] = None
         self._size: Optional[Tuple[int, int]] = None
         self._closed = False
         self._t0: Optional[float] = None
+        #: seconds spent inside the grab loop (excludes the ffmpeg re-encode)
         self.elapsed = 0.0
 
         out_dir = os.path.dirname(self.out_path)
@@ -512,6 +547,13 @@ class VideoRecorder:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
+        if exc_type is not None:
+            # Never let a finalisation error mask the caller's exception.
+            try:
+                self.close()
+            except Exception as close_exc:
+                print(f"[openarm_mujoco] while closing the recorder: {close_exc}")
+            return False
         self.close()
         return False
 
@@ -531,12 +573,19 @@ class VideoRecorder:
             )
         frame = np.ascontiguousarray(frame)
         if frame.ndim != 3 or frame.shape[2] != 3:
-            raise ValueError(f"expected HxWx3 frame, got shape {frame.shape}")
+            raise ValueError(
+                f"expected an HxWx3 RGB frame, got shape {frame.shape} "
+                "(depth renders cannot be recorded directly)"
+            )
+        if frame.dtype != np.uint8:
+            raise ValueError(f"expected a uint8 frame, got dtype {frame.dtype}")
 
         h, w = frame.shape[:2]
         if self._writer is None:
             self._size = (w, h)
-            self._tmp_path = self.out_path.replace(".mp4", "") + "_mp4v_tmp.mp4"
+            # NOTE: splitext, not str.replace -- ".mp4" can appear in a parent
+            # directory name and replace() would mangle the whole path.
+            self._tmp_path = os.path.splitext(self.out_path)[0] + "_mp4v_tmp.mp4"
             fourcc = cv2.VideoWriter_fourcc(*"mp4v")
             self._writer = cv2.VideoWriter(self._tmp_path, fourcc, self.fps, self._size)
             if not self._writer.isOpened():
@@ -551,8 +600,9 @@ class VideoRecorder:
         return frame
 
     def close(self) -> Optional[str]:
+        """Finalise the video.  Idempotent; returns the path actually written."""
         if self._closed:
-            return self.out_path
+            return self.result_path
         self._closed = True
         if self._t0 is not None:
             self.elapsed = time.time() - self._t0
@@ -561,23 +611,35 @@ class VideoRecorder:
             return None
         self._writer.release()
         self._writer = None
+
+        # Drop any stale output first, otherwise a leftover file from an earlier
+        # run would make the post-encode existence check pass silently.
+        if os.path.exists(self.out_path):
+            try:
+                os.remove(self.out_path)
+            except OSError:
+                pass
         # Re-encode with paradex.video.util (libx264 / yuv420p) so the mp4 plays
-        # everywhere, then drop the intermediate mp4v file.
+        # everywhere.  change_to_h264 swallows CalledProcessError, so validate
+        # the result ourselves and keep the mp4v file if anything went wrong.
         change_to_h264(self._tmp_path, self.out_path)
+        if not os.path.exists(self.out_path) or os.path.getsize(self.out_path) == 0:
+            raise RuntimeError(
+                f"ffmpeg did not produce a usable {self.out_path}; the raw mp4v "
+                f"recording was kept at {self._tmp_path} (is ffmpeg installed?)"
+            )
         if self._tmp_path and os.path.exists(self._tmp_path):
             try:
                 os.remove(self._tmp_path)
             except OSError:
                 pass
-        if not os.path.exists(self.out_path):
-            raise RuntimeError(
-                f"ffmpeg did not produce {self.out_path} (is ffmpeg installed?)"
-            )
+        self.result_path = self.out_path
         print(
             f"[openarm_mujoco] wrote {self.out_path} "
-            f"({self.n_frames} frames @ {self.fps} fps, {self._size})"
+            f"({self.n_frames} frames @ {self.fps} fps, {self._size}, "
+            f"{self.elapsed:.2f}s of rendering)"
         )
-        return self.out_path
+        return self.result_path
 
 
 # --------------------------------------------------------------------------- #
@@ -588,10 +650,15 @@ class VideoRecorder:
 class OpenArmMujoco:
     """MuJoCo backend for OpenArm v10 -- physics sim *and* kinematic visualiser."""
 
-    #: exposed as class attributes so callers do not need the module-level names
-    actuated_joint_names = ACTUATED_JOINT_NAMES
-    mimic_law = MIMIC_LAW
-    joint_groups = JOINT_GROUPS
+    #: Exposed as class attributes so callers do not need the module-level names.
+    #: Immutable on purpose -- ~13 units share this process and a stray
+    #: ``.sort()`` on the joint list would corrupt every instance's index tables.
+    actuated_joint_names: Tuple[str, ...] = tuple(ACTUATED_JOINT_NAMES)
+    mimic_law: "MappingProxyType[str, Tuple[str, float]]" = MappingProxyType(MIMIC_LAW)
+    joint_groups: "MappingProxyType[str, slice]" = MappingProxyType(JOINT_GROUPS)
+
+    #: how many distinct (width, height) render contexts to keep alive
+    MAX_RENDER_CONTEXTS = 6
 
     def __init__(
         self,
@@ -697,15 +764,31 @@ class OpenArmMujoco:
         )
         self.joint_lower = lim[:, 0].copy()
         self.joint_upper = lim[:, 1].copy()
+        #: False for joints MuJoCo reports as unlimited (``jnt_range == [0, 0]``);
+        #: those must be neither range-checked nor clamped.
+        self.joint_limited = np.array(
+            [bool(self.model.jnt_limited[self._jid[n]]) for n in ACTUATED_JOINT_NAMES]
+        ) & (self.joint_lower < self.joint_upper)
 
         self._body_names = [
             mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_BODY, i)
             for i in range(self.model.nbody)
         ]
         self.camera_names = [
-            mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_CAMERA, i)
-            for i in range(self.model.ncam)
+            name
+            for name in (
+                mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_CAMERA, i)
+                for i in range(self.model.ncam)
+            )
+            if name
         ]
+        #: cameras tiled by the ``"grid"`` pseudo-camera -- restricted to what
+        #: this instance actually has (wrist cameras are optional).
+        self.grid_cameras = [c for c in DEFAULT_GRID_CAMERAS if c in self.camera_names]
+        if not self.grid_cameras:
+            self.grid_cameras = self.camera_names[:4]
+        if not self.grid_cameras:
+            raise RuntimeError("the augmented model ended up with no cameras")
 
         if mode == "position":
             aid = {
@@ -720,6 +803,9 @@ class OpenArmMujoco:
 
         self._renderers: Dict[Tuple[int, int], "mujoco.Renderer"] = {}
         self._max_offscreen = (int(offwidth), int(offheight))
+        # set when a position-mode command has been issued but not yet stepped
+        self._ctrl_dirty = False
+        self._warned_stale = False
 
         _LIVE_SIMS.add(self)
         self.reset()
@@ -733,15 +819,24 @@ class OpenArmMujoco:
     # ------------------------------------------------------------------ #
     # state
     # ------------------------------------------------------------------ #
-    def reset(self, q: Optional[np.ndarray] = None) -> None:
-        """Zero the state (optionally to ``q``) and run forward kinematics."""
+    def reset(
+        self, q: Optional[np.ndarray] = None, on_violation: str = "clamp"
+    ) -> np.ndarray:
+        """Teleport to ``q`` (default: all zeros) and run forward kinematics.
+
+        In ``position`` mode the controllers are seeded with the same command,
+        so the robot starts converged instead of catching up from zero.
+        """
         mujoco.mj_resetData(self.model, self.data)
         if q is None:
             q = np.zeros(N_ACTUATED)
-        self.set_qpos(q, force_qpos=True)
+        applied = self.set_qpos(q, on_violation=on_violation, force_qpos=True)
         if self.mode == "position":
-            self.data.ctrl[self._act_idx] = np.asarray(q, dtype=float)
+            # Use what set_qpos actually applied, not the raw argument.
+            self.data.ctrl[self._act_idx] = applied
+        self._ctrl_dirty = False
         self.forward()
+        return applied
 
     @staticmethod
     def zero_qpos() -> np.ndarray:
@@ -769,10 +864,10 @@ class OpenArmMujoco:
         nan_mask = ~np.isfinite(arr)
         viol: List[Tuple[str, float, float, float]] = []
         for i, val in enumerate(arr):
-            if nan_mask[i]:
+            if nan_mask[i] or not self.joint_limited[i]:
                 continue
             lo, hi = self.joint_lower[i], self.joint_upper[i]
-            if lo < hi and (val < lo - 1e-9 or val > hi + 1e-9):
+            if val < lo - 1e-9 or val > hi + 1e-9:
                 viol.append((ACTUATED_JOINT_NAMES[i], float(val), float(lo), float(hi)))
         return {
             "n_nan": int(nan_mask.sum()),
@@ -800,6 +895,12 @@ class OpenArmMujoco:
         Returns:
             The command actually applied (clamped if requested).
         """
+        if on_violation not in ("raise", "clamp", "warn"):
+            # validated up front, not only on the first violating command
+            raise ValueError(
+                f"unknown on_violation={on_violation!r}; "
+                "expected 'raise', 'clamp' or 'warn'"
+            )
         arr = np.asarray(q, dtype=float).reshape(-1).copy()
         report = self.check_qpos(arr)
         if report["n_nan"]:
@@ -817,16 +918,19 @@ class OpenArmMujoco:
                     msg + "  (pass on_violation='clamp' to clip instead)"
                 )
             if on_violation == "clamp":
-                arr = np.clip(arr, self.joint_lower, self.joint_upper)
+                # only clip the joints that actually have limits
+                clipped = np.clip(arr, self.joint_lower, self.joint_upper)
+                arr = np.where(self.joint_limited, clipped, arr)
                 if self.verbose:
                     print(f"[openarm_mujoco] clamped -- {msg}")
-            elif on_violation == "warn":
+            else:  # "warn"
                 print(f"[openarm_mujoco] WARNING {msg}")
-            else:
-                raise ValueError(f"unknown on_violation={on_violation!r}")
 
         if self.mode == "position" and not force_qpos:
             self.data.ctrl[self._act_idx] = arr
+            # The robot does not move until step(); flag it so render() can warn
+            # instead of silently producing a frozen video.
+            self._ctrl_dirty = True
         else:
             self.data.qpos[self._qadr] = arr
             self._apply_mimic()
@@ -902,6 +1006,7 @@ class OpenArmMujoco:
             return
         for _ in range(int(n)):
             mujoco.mj_step(self.model, self.data)
+        self._ctrl_dirty = False
 
     def settle(self, seconds: float = 2.0) -> None:
         """Step the physics until the position controllers converge."""
@@ -931,9 +1036,22 @@ class OpenArmMujoco:
     # ------------------------------------------------------------------ #
     # rendering
     # ------------------------------------------------------------------ #
+    def _warn_if_stale(self) -> None:
+        """Warn once if a position-mode command was issued but never stepped."""
+        if self._ctrl_dirty and not self._warned_stale:
+            self._warned_stale = True
+            print(
+                "[openarm_mujoco] WARNING: rendering in mode='position' after "
+                "set_qpos() without step()/settle(); data.qpos has not moved yet "
+                "so every frame will look identical. Call sim.step(n) or "
+                "sim.settle(seconds) between set_qpos() and render()."
+            )
+
     def _renderer(self, width: int, height: int) -> "mujoco.Renderer":
         key = (int(width), int(height))
-        if key not in self._renderers:
+        if key in self._renderers:  # LRU bookkeeping: mark as most recent
+            self._renderers[key] = self._renderers.pop(key)
+        else:
             if width > self._max_offscreen[0] or height > self._max_offscreen[1]:
                 raise ValueError(
                     f"requested {width}x{height} exceeds the offscreen framebuffer "
@@ -941,7 +1059,7 @@ class OpenArmMujoco:
                     f"offwidth={width}, offheight={height})"
                 )
             try:
-                self._renderers[key] = mujoco.Renderer(self.model, height, width)
+                renderer = mujoco.Renderer(self.model, height, width)
             except Exception as exc:  # pragma: no cover - env dependent
                 raise RuntimeError(
                     "MuJoCo could not create an offscreen render context "
@@ -949,6 +1067,15 @@ class OpenArmMujoco:
                     "On a headless machine export MUJOCO_GL=egl (needs libEGL + an "
                     "NVIDIA/Mesa EGL device); MUJOCO_GL=osmesa is the CPU fallback."
                 ) from exc
+            # Each entry owns a GL context + framebuffer; evict the oldest rather
+            # than leaking one per distinct size a caller happens to ask for.
+            while len(self._renderers) >= self.MAX_RENDER_CONTEXTS:
+                victim = self._renderers.pop(next(iter(self._renderers)))
+                try:
+                    victim.close()
+                except Exception:
+                    pass
+            self._renderers[key] = renderer
         return self._renderers[key]
 
     def render(
@@ -963,15 +1090,20 @@ class OpenArmMujoco:
 
         Args:
             camera: a camera name (see :attr:`camera_names`), ``"grid"`` for the
-                default multi-view tile, a list of camera names to tile, or
-                ``None`` for the free camera.
+                multi-view tile (:attr:`grid_cameras`), a list of camera names to
+                tile, or ``None`` for the free camera.
+            depth: return the float32 depth buffer instead of RGB (single camera
+                only).
         """
         width = int(width or 640)
         height = int(height or 480)
+        self._warn_if_stale()
 
         if camera == "grid":
-            camera = list(DEFAULT_GRID_CAMERAS)
+            camera = list(self.grid_cameras)
         if isinstance(camera, (list, tuple)):
+            if depth:
+                raise ValueError("depth rendering supports a single camera only")
             return self.render_tiled(camera, width=width, height=height,
                                      annotate=annotate)
 
@@ -981,6 +1113,8 @@ class OpenArmMujoco:
                     f"unknown camera {camera!r}; available: "
                     f"{self.camera_names + ['grid']}"
                 )
+            if depth:
+                annotate = False
             cam_arg: Union[str, int] = camera
         else:
             cam_arg = -1  # free camera
@@ -1004,9 +1138,10 @@ class OpenArmMujoco:
         cameras: Sequence[str],
         width: int = 1280,
         height: int = 720,
-        annotate: bool = True,
+        annotate: bool = False,
     ) -> np.ndarray:
         """Render several cameras and tile them into a single frame."""
+        self._warn_if_stale()
         cams = [c for c in cameras]
         if not cams:
             raise ValueError("render_tiled() needs at least one camera")
@@ -1072,10 +1207,17 @@ class OpenArmMujoco:
         """Render a whole trajectory to ``out_path`` and return summary stats.
 
         ``source`` may be an iterable of 28-DOF vectors, or a callable
-        ``f(i) -> q28 | None`` (return ``None`` to stop, needs ``n_frames`` or a
-        ``None`` sentinel).
+        ``f(i) -> q28 | None``.  A callable must terminate: either return
+        ``None`` or pass ``n_frames``.
+
+        The returned ``"path"`` is ``None`` when nothing was rendered.
         """
         if callable(source):
+            if n_frames is None:
+                print(
+                    "[openarm_mujoco] record(): callable source without "
+                    "n_frames -- it must return None to stop, or this never ends"
+                )
             iterator = _callable_iter(source, n_frames)
         else:
             iterator = iter(source)
@@ -1084,7 +1226,6 @@ class OpenArmMujoco:
         n_nan = 0
         n_viol = 0
         max_residual = 0.0
-        t0 = time.time()
         with self.recorder(
             out_path, fps=fps, camera=camera, width=width, height=height,
             annotate=annotate,
@@ -1107,10 +1248,12 @@ class OpenArmMujoco:
                 max_residual = max(max_residual, self.mimic_residual())
                 applied.append(self.get_qpos())
                 rec.grab()
-        elapsed = time.time() - t0
+        # rec.elapsed covers the grab loop only -- excluding the ffmpeg re-encode
+        # that runs in close(), which would otherwise dominate achieved_fps.
+        elapsed = rec.elapsed
         traj = np.array(applied) if applied else np.zeros((0, N_ACTUATED))
         return {
-            "path": out_path,
+            "path": rec.result_path,  # None if no video was produced
             "n_frames": rec.n_frames,
             "elapsed_sec": elapsed,
             "achieved_fps": rec.n_frames / elapsed if elapsed > 0 else float("nan"),
@@ -1177,6 +1320,9 @@ def save_scene_xml(out_path: str, urdf_path: Optional[str] = None,
     """
     sim = OpenArmMujoco(urdf_path=urdf_path, mode=mode, verbose=False)
     xml = sim.spec.to_xml()
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     with open(out_path, "w") as fp:
         fp.write(xml)
     sim.close()

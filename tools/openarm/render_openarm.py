@@ -27,6 +27,7 @@ import argparse
 import os
 import sys
 import time
+import warnings
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -38,7 +39,6 @@ if _REPO_ROOT not in sys.path:
 
 from paradex.simulator.openarm_mujoco import (  # noqa: E402
     ACTUATED_JOINT_NAMES,
-    DEFAULT_GRID_CAMERAS,
     JOINT_GROUPS,
     N_ACTUATED,
     OpenArmMujoco,
@@ -50,6 +50,9 @@ EXIT_RENDER_BACKEND = 3
 EXIT_VALIDATION = 4
 
 DEMOS = ("sweep", "home", "reach", "wave")
+
+#: cap on the number of individual limit violations kept for reporting
+MAX_REPORTED_VIOLATIONS = 200
 
 
 # --------------------------------------------------------------------------- #
@@ -71,6 +74,9 @@ def make_demo(
     name: str, n_frames: int, lower: np.ndarray, upper: np.ndarray
 ) -> np.ndarray:
     """Build an ``(n_frames, 28)`` synthetic trajectory inside the joint limits."""
+    n_frames = int(n_frames)
+    if n_frames < 1:
+        raise ValueError(f"--frames must be >= 1, got {n_frames}")
     mid = 0.5 * (lower + upper)
     span = 0.5 * (upper - lower)
     home = OpenArmMujoco.home_qpos()
@@ -104,7 +110,8 @@ def make_demo(
                 target[_idx(f"{side}_hand_{finger}_1_joint")] = 1.4
         half = max(1, n_frames // 2)
         out = _lerp(home, target, half)
-        back = _lerp(target, home, n_frames - half)
+        # drop back's duplicate first row so the apex is not held for 2 frames
+        back = _lerp(target, home, n_frames - half + 1)[1:]
         traj = np.vstack([out, back])
 
     elif name == "wave":
@@ -137,14 +144,24 @@ def load_trajectory(path: str) -> np.ndarray:
     """
     raw = np.load(path, allow_pickle=True)
 
-    if isinstance(raw, np.ndarray) and raw.dtype != object and raw.ndim == 2:
-        arr = np.asarray(raw, dtype=float)
-        if arr.shape[1] != N_ACTUATED:
-            raise ValueError(
-                f"{path}: expected (N, {N_ACTUATED}) joint array, got {arr.shape}. "
-                f"Joint order: {ACTUATED_JOINT_NAMES}"
-            )
-        return arr
+    # A single (28,) frame is a legal degenerate trajectory.
+    if isinstance(raw, np.ndarray) and raw.dtype != object and raw.ndim == 1:
+        raw = raw.reshape(1, -1)
+
+    if isinstance(raw, np.ndarray) and raw.ndim == 2:
+        # object-dtype 2-D arrays happen when a list of equal-length rows is
+        # pickled; they are still a numeric trajectory.
+        try:
+            arr = np.asarray(raw.tolist() if raw.dtype == object else raw, dtype=float)
+        except (TypeError, ValueError):
+            arr = None
+        if arr is not None and arr.ndim == 2:
+            if arr.shape[1] != N_ACTUATED:
+                raise ValueError(
+                    f"{path}: expected (N, {N_ACTUATED}) joint array, got "
+                    f"{arr.shape}. Joint order: {ACTUATED_JOINT_NAMES}"
+                )
+            return arr
 
     obj = raw.item() if isinstance(raw, np.ndarray) and raw.ndim == 0 else raw
 
@@ -166,6 +183,11 @@ def load_trajectory(path: str) -> np.ndarray:
         obj[0], dict
     ):
         arr = np.zeros((len(obj), N_ACTUATED))
+        unknown = sorted(
+            {k for frame in obj for k in frame if k not in ACTUATED_JOINT_NAMES}
+        )
+        if unknown:
+            print(f"[render_openarm] ignoring non-actuated key(s): {unknown}")
         for i, frame in enumerate(obj):
             for name, value in frame.items():
                 if name in ACTUATED_JOINT_NAMES:
@@ -217,16 +239,19 @@ def print_stats(
         for name in ACTUATED_JOINT_NAMES[sl]:
             group_of[name] = group
     last_group = None
-    for j, name in enumerate(ACTUATED_JOINT_NAMES):
-        group = group_of[name]
-        if group != last_group:
-            print(f"[{group}]")
-            last_group = group
-        col = traj[:, j]
-        print(
-            f"  {name:<28}{np.nanmin(col):>10.4f}{np.nanmax(col):>10.4f}"
-            f"{np.nanmean(col):>10.4f}{np.nanmax(col) - np.nanmin(col):>10.4f}"
-        )
+    with warnings.catch_warnings():
+        # an all-NaN joint column is expected on the NaN-rejection path
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for j, name in enumerate(ACTUATED_JOINT_NAMES):
+            group = group_of[name]
+            if group != last_group:
+                print(f"[{group}]")
+                last_group = group
+            col = traj[:, j]
+            print(
+                f"  {name:<28}{np.nanmin(col):>10.4f}{np.nanmax(col):>10.4f}"
+                f"{np.nanmean(col):>10.4f}{np.nanmax(col) - np.nanmin(col):>10.4f}"
+            )
     if applied.size and applied.shape == traj.shape:
         err = np.abs(applied - traj)
         print("-" * 78)
@@ -303,6 +328,13 @@ def _parse_camera(spec: str) -> object:
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
 
+    if args.traj is not None and not args.traj.strip():
+        print("[render_openarm] --traj was empty; pass a path or use --demo")
+        return EXIT_ERROR
+    if args.frames < 1:
+        print(f"[render_openarm] --frames must be >= 1, got {args.frames}")
+        return EXIT_ERROR
+
     t_load = time.time()
     try:
         sim = OpenArmMujoco(
@@ -315,13 +347,30 @@ def main(argv: Optional[List[str]] = None) -> int:
     except FileNotFoundError as exc:
         print(f"[render_openarm] {exc}")
         return EXIT_ERROR
+    except Exception as exc:  # compile failure, missing joints, ...
+        print(f"[render_openarm] could not build the model: "
+              f"{type(exc).__name__}: {exc}")
+        return EXIT_ERROR
     print(f"[render_openarm] model ready in {time.time() - t_load:.2f} s")
 
     if args.list_cameras:
         print("cameras:", ", ".join(sim.camera_names), "+ 'grid'", "(grid =",
-              ", ".join(DEFAULT_GRID_CAMERAS) + ")")
+              ", ".join(sim.grid_cameras) + ")")
         sim.close()
         return EXIT_OK
+
+    # ---- camera (validated up front, even without --render) -------------- #
+    camera = _parse_camera(args.camera)
+    wanted = camera if isinstance(camera, list) else ([] if camera == "grid"
+                                                      else [camera])
+    unknown_cams = [c for c in wanted if c not in sim.camera_names]
+    if not wanted and camera != "grid":
+        unknown_cams = [args.camera]
+    if unknown_cams:
+        print(f"[render_openarm] unknown camera(s) {unknown_cams}; available: "
+              f"{sim.camera_names + ['grid']}")
+        sim.close()
+        return EXIT_ERROR
 
     # ---- trajectory --------------------------------------------------- #
     if args.traj:
@@ -334,7 +383,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"[render_openarm] loaded {args.traj} -> {traj.shape}")
     else:
         demo = args.demo or "sweep"
-        traj = make_demo(demo, args.frames, sim.joint_lower, sim.joint_upper)
+        try:
+            traj = make_demo(demo, args.frames, sim.joint_lower, sim.joint_upper)
+        except Exception as exc:
+            print(f"[render_openarm] could not build demo {demo!r}: {exc}")
+            sim.close()
+            return EXIT_ERROR
         print(f"[render_openarm] demo '{demo}' -> {traj.shape}")
 
     if traj.shape[0] == 0:
@@ -343,15 +397,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_ERROR
 
     # ---- validation ---------------------------------------------------- #
+    # Only the first MAX_REPORTED_VIOLATIONS are retained; a long bad trajectory
+    # would otherwise build a multi-hundred-MB list nobody ever reads.
     n_nan = 0
+    n_violations = 0
     violations: List[Tuple[str, float, float, float]] = []
     for row in traj:
         rep = sim.check_qpos(row)
         n_nan += int(rep["n_nan"])
-        violations.extend(rep["violations"])
+        n_violations += int(rep["n_violations"])
+        if len(violations) < MAX_REPORTED_VIOLATIONS:
+            violations.extend(rep["violations"][:MAX_REPORTED_VIOLATIONS])
     report: Dict[str, object] = {
         "n_nan": n_nan,
-        "n_violations": len(violations),
+        "n_violations": n_violations,
         "violations": violations,
     }
     if n_nan:
@@ -361,23 +420,25 @@ def main(argv: Optional[List[str]] = None) -> int:
             print_stats(traj, np.zeros((0, 0)), report, 0.0, 0, float("nan"))
         sim.close()
         return EXIT_VALIDATION
-    if violations:
+    if n_violations:
         print(
-            f"[render_openarm] WARNING: {len(violations)} joint-limit violation(s); "
+            f"[render_openarm] WARNING: {n_violations} joint-limit violation(s); "
             f"{'aborting (--strict)' if args.strict else 'clamping'}"
         )
+        for name, value, lo, hi in violations[:10]:
+            print(f"    {name} {value:+.4f} not in [{lo:+.4f}, {hi:+.4f}]")
         if args.strict:
-            for name, value, lo, hi in violations[:10]:
-                print(f"    {name} {value:+.4f} not in [{lo:+.4f}, {hi:+.4f}]")
+            if args.stats:
+                print_stats(traj, np.zeros((0, 0)), report, 0.0, 0, float("nan"))
             sim.close()
             return EXIT_VALIDATION
-
-    camera = _parse_camera(args.camera)
+    # violations are already reported above; keep the render loop quiet
+    sim.verbose = False
 
     if args.mode == "position":
         # Start *at* the first commanded pose, otherwise the whole clip is the
         # controller catching up from zero (the arm wrist joints only get 7 Nm).
-        sim.reset(np.clip(traj[0], sim.joint_lower, sim.joint_upper))
+        sim.reset(traj[0], on_violation="clamp")
         sim.settle(2.0)
 
     # ---- render --------------------------------------------------------- #
@@ -389,9 +450,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     if dump_dir:
         os.makedirs(dump_dir, exist_ok=True)
 
+    def _dump(index: int, frame: np.ndarray) -> None:
+        if not dump_dir:
+            return
+        png = os.path.join(dump_dir, f"frame_{index:05d}.png")
+        if not cv2.imwrite(png, cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)):
+            print(f"[render_openarm] WARNING: could not write {png}")
+
+    written_path = None
     try:
         if args.render:
-            t0 = time.time()
             with sim.recorder(
                 args.render,
                 fps=args.fps,
@@ -406,14 +474,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                         sim.settle(args.settle)
                         applied[i] = sim.get_qpos()
                     max_residual = max(max_residual, sim.mimic_residual())
-                    frame = rec.grab()
-                    if dump_dir:
-                        cv2.imwrite(
-                            os.path.join(dump_dir, f"frame_{i:05d}.png"),
-                            cv2.cvtColor(frame, cv2.COLOR_RGB2BGR),
-                        )
+                    _dump(i, rec.grab())
                 n_frames = rec.n_frames
-            render_seconds = time.time() - t0
+            # rec.elapsed excludes the ffmpeg re-encode done by close()
+            render_seconds = rec.elapsed
+            written_path = rec.result_path
+            if written_path is None:
+                print("[render_openarm] ERROR: no video was produced")
+                sim.close()
+                return EXIT_ERROR
         else:
             t0 = time.time()
             for i, q in enumerate(traj):
@@ -422,6 +491,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     sim.settle(args.settle)
                     applied[i] = sim.get_qpos()
                 max_residual = max(max_residual, sim.mimic_residual())
+                if dump_dir:
+                    _dump(i, sim.render(camera=camera, width=args.width,
+                                        height=args.height,
+                                        annotate=not args.no_annotate))
             n_frames = len(traj)
             render_seconds = time.time() - t0
             print("[render_openarm] no --render given: simulated only, no video")
@@ -432,7 +505,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if "render context" in msg or "EGL" in msg or "MUJOCO_GL" in msg:
             return EXIT_RENDER_BACKEND
         return EXIT_ERROR
-    except Exception as exc:  # pragma: no cover - defensive
+    except Exception as exc:
         print(f"[render_openarm] ERROR: {type(exc).__name__}: {exc}")
         sim.close()
         return EXIT_ERROR
@@ -441,8 +514,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print_stats(traj, applied, report, render_seconds, n_frames, max_residual)
 
     sim.close()
-    if args.render:
-        print(f"[render_openarm] done -> {args.render}")
+    if written_path:
+        print(f"[render_openarm] done -> {written_path}")
     return EXIT_OK
 
 
