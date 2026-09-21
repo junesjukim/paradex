@@ -1,0 +1,109 @@
+{
+    "rig_name": "paraoffice_openarm_teleop",
+    "description": "Five free-running cameras recorded on every OpenArm teleop episode. None of them is on the FLIR array's 30 Hz UTG hardware trigger, so software timestamp alignment is the only sync mechanism.",
+    "failure_policy": "strict",
+    "start_barrier_timeout": 20.0,
+    "stop_timeout": 10.0,
+    "min_ready_frames": 2,
+    "stall_timeout": 2.0,
+    "watchdog_interval": 0.25,
+    "alignment_tolerance": 0.020,
+    "hosts": {
+        "local": {
+            "name": "local",
+            "param": {
+                "kind": "local",
+                "note": "Main PC. ZED SDK runs here; pyzed only exists in the 'zed' conda env.",
+                "zed_python": "/home/robot/miniconda3/envs/zed/bin/python"
+            }
+        },
+        "nuc": {
+            "name": "nuc",
+            "param": {
+                "kind": "remote",
+                "ip": "10.10.0.1",
+                "command_port": 5610,
+                "clock_port": 5611,
+                "ssh_port": 22,
+                "note": "Lab NUC carrying both wrist D405s. Its CLOCK_REALTIME is independent of the main PC's, so every remote timestamp is corrected with the ZMQ NTP-lite offset recorded in the episode manifest."
+            }
+        }
+    },
+    "cameras": {
+        "scene_left": {
+            "name": "scene_left",
+            "param": {
+                "role": "scene_left",
+                "type": "zed",
+                "serial": "36150681",
+                "host": "local",
+                "resolution": [1280, 720],
+                "fps": 30,
+                "depth": true,
+                "enabled": true,
+                "model": "ZED 2i",
+                "note": "USB 3.0, confirmed visible to the ZED SDK."
+            }
+        },
+        "scene_right": {
+            "name": "scene_right",
+            "param": {
+                "role": "scene_right",
+                "type": "zed",
+                "serial": "38895052",
+                "host": "local",
+                "resolution": [1280, 720],
+                "fps": 30,
+                "depth": true,
+                "enabled": true,
+                "model": "ZED 2i",
+                "note": "KNOWN ISSUE: currently plugged into a USB 2.0 port. The USB descriptors show it, but the ZED SDK will not enumerate it until it is moved to a USB 3.0 port. Run tools/camera/rig_check.py before every session."
+            }
+        },
+        "ego": {
+            "name": "ego",
+            "param": {
+                "role": "ego",
+                "type": "zed",
+                "serial": "15200224",
+                "host": "local",
+                "resolution": [1280, 720],
+                "fps": 30,
+                "depth": true,
+                "enabled": true,
+                "model": "ZED Mini",
+                "note": "USB 3.0, confirmed visible to the ZED SDK."
+            }
+        },
+        "wrist_left": {
+            "name": "wrist_left",
+            "param": {
+                "role": "wrist_left",
+                "type": "d405",
+                "serial": "PLACEHOLDER_D405_LEFT",
+                "host": "nuc",
+                "resolution": [640, 480],
+                "fps": 30,
+                "depth": true,
+                "enabled": true,
+                "model": "RealSense D405",
+                "note": "PLACEHOLDER SERIAL - fill in on the NUC with `rs-enumerate-devices -s`. The rig refuses to start on a PLACEHOLDER_ serial."
+            }
+        },
+        "wrist_right": {
+            "name": "wrist_right",
+            "param": {
+                "role": "wrist_right",
+                "type": "d405",
+                "serial": "PLACEHOLDER_D405_RIGHT",
+                "host": "nuc",
+                "resolution": [640, 480],
+                "fps": 30,
+                "depth": true,
+                "enabled": true,
+                "model": "RealSense D405",
+                "note": "PLACEHOLDER SERIAL - fill in on the NUC with `rs-enumerate-devices -s`. The rig refuses to start on a PLACEHOLDER_ serial."
+            }
+        }
+    }
+}
